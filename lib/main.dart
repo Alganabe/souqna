@@ -80,6 +80,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
   final localListings = <Listing>[];
   List<Listing> remoteListings = [];
   bool remoteLoaded = false;
+  int listingsLimit = 20;
   bool remoteError = false;
   List<QueryDocumentSnapshot<Map<String, dynamic>>> chatDocs = [];
   User? fbUser;
@@ -131,7 +132,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
     _listingsSub = FirebaseFirestore.instance
         .collection('listings')
         .where('status', isEqualTo: 'active')
-        .limit(100)
+        .limit(listingsLimit)
         .snapshots()
         .listen((snap) {
       final items = snap.docs.map(_listingFromDoc).toList();
@@ -179,11 +180,32 @@ class _SouqnaAppState extends State<SouqnaApp> {
         _chatsSub = FirebaseFirestore.instance
             .collection('chats')
             .where('participants', arrayContains: user.uid)
+            .limit(50)
             .snapshots()
             .listen((snap) {
           if (mounted) setState(() => chatDocs = snap.docs);
         }, onError: (_) {});
       }
+    });
+  }
+
+  void _loadMoreListings() {
+    setState(() => listingsLimit += 20);
+    _listingsSub?.cancel();
+    _listingsSub = FirebaseFirestore.instance
+        .collection('listings')
+        .where('status', isEqualTo: 'active')
+        .limit(listingsLimit)
+        .snapshots()
+        .listen((snap) {
+      if (!mounted) return;
+      setState(() {
+        remoteListings = snap.docs.map(_listingFromDoc).toList();
+        remoteLoaded = true;
+        remoteError = false;
+      });
+    }, onError: (_) {
+      if (mounted) setState(() => remoteError = true);
     });
   }
 
@@ -300,11 +322,14 @@ class _SouqnaAppState extends State<SouqnaApp> {
       return t('الخدمة غير متصلة حالياً', 'Dienst nicht verbunden');
     }
     try {
-      final account = await GoogleSignIn().signIn();
-      if (account == null) return null; // user cancelled
-      final auth = await account.authentication;
-      final cred = GoogleAuthProvider.credential(
-          accessToken: auth.accessToken, idToken: auth.idToken);
+      await GoogleSignIn.instance.initialize();
+      final account = await GoogleSignIn.instance.authenticate();
+      final auth = account.authentication;
+      if (auth.idToken == null) {
+        return t('دخول Google لم يكتمل، جرّب البريد وكلمة السر',
+            'Google-Anmeldung nicht abgeschlossen, E-Mail nutzen');
+      }
+      final cred = GoogleAuthProvider.credential(idToken: auth.idToken);
       final result =
           await FirebaseAuth.instance.signInWithCredential(cred);
       final user = result.user!;
@@ -328,7 +353,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
   Future<void> _logout() async {
     try {
-      await GoogleSignIn().signOut();
+      await GoogleSignIn.instance.signOut();
     } catch (_) {}
     await FirebaseAuth.instance.signOut();
   }
@@ -565,6 +590,10 @@ class _SouqnaAppState extends State<SouqnaApp> {
               child: Text(t('مسح الفلاتر','Filter löschen'))),
           ])),
       for (final l in visible) _card(context, l),
+      if (remoteListings.length >= listingsLimit)
+        Padding(padding: const EdgeInsets.symmetric(vertical: 12),
+          child: OutlinedButton(onPressed: _loadMoreListings,
+            child: Text(t('عرض المزيد', 'Mehr anzeigen')))),
     ]);
   }
 
@@ -1146,7 +1175,8 @@ class _PublishFormState extends State<_PublishForm> {
       const SizedBox(height: 14),
       InkWell(onTap: () async {
           final picked = await ImagePicker()
-              .pickImage(source: ImageSource.gallery, maxWidth: 1600);
+              .pickImage(source: ImageSource.gallery, maxWidth: 1280,
+              imageQuality: 70);
           if (picked != null && mounted) {
             setState(() => photoPath = picked.path);
           }
@@ -1508,6 +1538,7 @@ class _ChatPageState extends State<_ChatPage> {
               .collection('chats').doc(widget.chatId)
               .collection('messages')
               .orderBy('createdAt')
+              .limitToLast(100)
               .snapshots(),
           builder: (context, snap) {
             if (snap.hasError) {

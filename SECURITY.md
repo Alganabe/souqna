@@ -47,3 +47,11 @@ NOT live until published there.
   enable GitHub secret scanning + push protection on the repo.
 - Store release: proper upload keystore kept outside the repo
   (GitHub secrets), Play App Signing.
+
+## 25-point review (2026-12-20, Firebase mapping)
+See chat report table. Safe code fixes applied; console items pending
+owner approval: API-key restriction (package+SHA-1), App Check,
+email verification enforcement, 2FA for owner Google account,
+Firestore scheduled backups/export (Blaze), billing alerts,
+Crashlytics (needs google-services.json + gradle plugin),
+rules republish (sellerName+payment fields), Storage (Blaze).
