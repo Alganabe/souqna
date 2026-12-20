@@ -7,7 +7,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
 import 'package:image_picker/image_picker.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+// Facebook login: fill after creating Meta app (see report). Empty = button
+// shows setup message instead of crashing.
+const facebookAppId = '';
+// Google web/server client ID from Firebase console (Authentication > Google
+// > Web SDK configuration). Empty = initialize without it; Android then
+// relies on SHA-1 fingerprint registered in Firebase project settings.
+const googleServerClientId = '';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -292,6 +302,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
         final cred = await FirebaseAuth.instance
             .createUserWithEmailAndPassword(email: email, password: password);
         await cred.user?.updateDisplayName(name);
+        try { await cred.user?.sendEmailVerification(); } catch (_) {}
         await FirebaseFirestore.instance
             .collection('users').doc(cred.user!.uid).set({
           'name': name,
@@ -324,7 +335,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
       return t('الخدمة غير متصلة حالياً', 'Dienst nicht verbunden');
     }
     try {
-      await GoogleSignIn.instance.initialize();
+      await GoogleSignIn.instance.initialize(
+          serverClientId: googleServerClientId.isEmpty ? null : googleServerClientId);
       final account = await GoogleSignIn.instance.authenticate();
       final auth = account.authentication;
       if (auth.idToken == null) {
@@ -347,9 +359,50 @@ class _SouqnaAppState extends State<SouqnaApp> {
         });
       }
       return null;
+    } on GoogleSignInException catch (e) {
+      if (e.code == GoogleSignInExceptionCode.canceled) {
+        return t('ألغيت دخول Google', 'Google-Anmeldung abgebrochen');
+      }
+      return t('دخول Google لم يكتمل (${e.code.name})، جرّب البريد وكلمة السر',
+          'Google-Anmeldung fehlgeschlagen (${e.code.name}), E-Mail nutzen');
+    } on FirebaseAuthException catch (e) {
+      return _authError(e);
     } catch (_) {
       return t('دخول Google لم يكتمل، جرّب البريد وكلمة السر',
           'Google-Anmeldung nicht abgeschlossen, E-Mail nutzen');
+    }
+  }
+
+  Future<String?> _facebookAuth() async {
+    if (!widget.firebaseReady) {
+      return t('الخدمة غير متصلة حالياً', 'Dienst nicht verbunden');
+    }
+    if (facebookAppId.isEmpty) {
+      return t('دخول فيسبوك يحتاج إعداد تطبيق Meta أولاً، استخدم Google أو البريد',
+          'Facebook-Login braucht zuerst die Meta-App-Einrichtung');
+    }
+    try {
+      final result = await FacebookAuth.instance.login(
+          permissions: ['email', 'public_profile']);
+      if (result.status != LoginStatus.success ||
+          result.accessToken == null) {
+        return t('دخول فيسبوك لم يكتمل', 'Facebook-Anmeldung nicht abgeschlossen');
+      }
+      final cred = FacebookAuthProvider.credential(
+          result.accessToken!.tokenString);
+      final res = await FirebaseAuth.instance.signInWithCredential(cred);
+      final user = res.user!;
+      final ref = FirebaseFirestore.instance.collection('users').doc(user.uid);
+      if (!(await ref.get()).exists) {
+        await ref.set({'name': user.displayName ?? 'Souqna',
+          'email': user.email ?? '', 'city': '',
+          'createdAt': FieldValue.serverTimestamp()});
+      }
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _authError(e);
+    } catch (_) {
+      return t('دخول فيسبوك لم يكتمل', 'Facebook-Anmeldung nicht abgeschlossen');
     }
   }
 
@@ -473,7 +526,14 @@ class _SouqnaAppState extends State<SouqnaApp> {
       // Offline / rules not published yet: keep a clear local fallback.
       if (mounted) {
         setState(() {
-          localListings.insert(0, draft);
+          localListings.insert(0, Listing(
+            id: draft.id, titleAr: draft.titleAr, titleDe: draft.titleDe,
+            price: draft.price, city: draft.city, category: draft.category,
+            condition: draft.condition, seller: draft.seller,
+            descAr: draft.descAr, descDe: draft.descDe, icon: draft.icon,
+            color: draft.color, negotiable: draft.negotiable,
+            payment: draft.payment, photoPath: draft.photoPath,
+            imageUrl: imageUrl, createdAtMs: draft.createdAtMs));
           tab = 0;
         });
       }
@@ -484,7 +544,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
   void _openAuth(BuildContext context, {bool signup = false}) {
     Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
-      _AuthPage(ar: ar, t: t, signup: signup, onAuth: _auth, onGoogle: _googleAuth)));
+      _AuthPage(ar: ar, t: t, signup: signup, onAuth: _auth, onGoogle: _googleAuth, onFacebook: _facebookAuth)));
   }
 
   Widget _loginGate(BuildContext context, String whatAr, String whatDe) {
@@ -992,6 +1052,30 @@ class _SouqnaAppState extends State<SouqnaApp> {
                'Dein Konto ist echt und auf dem Server gespeichert.'),
           textAlign: TextAlign.center),
       ] else ...[
+        if (fbUser != null && !fbUser!.emailVerified &&
+            (fbUser!.email ?? '').isNotEmpty) ...[
+          Container(padding: const EdgeInsets.all(12),
+            decoration: BoxDecoration(color: Colors.amber.withValues(alpha:.18),
+              borderRadius: BorderRadius.circular(12)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(t('أكّد بريدك الإلكتروني: أرسلنا رابط تأكيد إلى ${fbUser!.email} (رابط وليس رمزاً)، افتحه ثم اضغط «تحققت». شوف مجلد Spam همين.',
+                     'E-Mail bestätigen: Link an ${fbUser!.email} gesendet (Link, kein Code). Auch Spam prüfen.')),
+              Row(children: [
+                TextButton(onPressed: () async {
+                  try { await fbUser!.sendEmailVerification(); } catch (_) {}
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                      content: Text(t('أعدنا إرسال رابط التأكيد','Bestätigungslink erneut gesendet'))));
+                  }
+                }, child: Text(t('إعادة إرسال الرابط','Link erneut senden'))),
+                TextButton(onPressed: () async {
+                  await fbUser!.reload();
+                  if (mounted) setState(() => fbUser = FirebaseAuth.instance.currentUser);
+                }, child: Text(t('تحققت','Ich habe bestätigt'))),
+              ]),
+            ])),
+          const SizedBox(height: 12),
+        ],
         Row(children: [
           _stat('${mine.length}', t('إعلاناتي', 'Anzeigen')),
           _stat('${favs.length}', t('المفضلة', 'Merkliste')),
@@ -1246,7 +1330,7 @@ class _PublishFormState extends State<_PublishForm> {
                 border: Border.all(color: Colors.grey)),
               child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
                 const Icon(Icons.add_a_photo, size: 36),
-                Text(t('أضف صورة من هاتفك','Foto vom Handy hinzufügen')),
+                Text(t('أضف صورة من هاتفك (إلزامية)','Foto hinzufügen (Pflicht)')),
               ]))),
       Padding(padding: const EdgeInsets.only(top: 6),
         child: Text(t('الصورة تُرفع مع الإعلان وتظهر لكل الناس.',
@@ -1297,6 +1381,12 @@ class _PublishFormState extends State<_PublishForm> {
       const SizedBox(height: 18),
       FilledButton(onPressed: busy ? null : () async {
         final parsedPrice = int.tryParse(price.text.trim());
+        if (photoPath == null) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+            t('اختر صورة للإعلان أولاً، الصورة إلزامية حتى تظهر للناس',
+              'Bitte zuerst ein Foto wählen (Pflicht)'))));
+          return;
+        }
         if (title.text.trim().length < 3 || city.text.trim().isEmpty ||
             parsedPrice == null || parsedPrice < 0 || parsedPrice > 10000000) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
@@ -1325,8 +1415,12 @@ class _PublishFormState extends State<_PublishForm> {
           msg ?? t('نُشر إعلانك، صار يظهر لكل الناس',
                    'Anzeige veröffentlicht, für alle sichtbar'))));
       }, child: busy
-          ? const SizedBox(width: 22, height: 22,
-              child: CircularProgressIndicator())
+          ? Row(mainAxisSize: MainAxisSize.min, children: [
+              const SizedBox(width: 20, height: 20,
+                child: CircularProgressIndicator(color: Colors.white)),
+              const SizedBox(width: 10),
+              Text(t('جاري رفع الصورة ونشر الإعلان…','Foto wird hochgeladen…')),
+            ])
           : Text(t('نشر الإعلان','Anzeige veröffentlichen'))),
     ]);
   }
@@ -1334,18 +1428,75 @@ class _PublishFormState extends State<_PublishForm> {
 
 class _AuthPage extends StatefulWidget {
   const _AuthPage({required this.ar, required this.t,
-    required this.signup, required this.onAuth, required this.onGoogle});
+    required this.signup, required this.onAuth, required this.onGoogle,
+    required this.onFacebook});
   final bool ar;
   final String Function(String, String) t;
   final bool signup;
   final Future<String?> Function(String, String, String, String, bool) onAuth;
   final Future<String?> Function() onGoogle;
+  final Future<String?> Function() onFacebook;
   @override State<_AuthPage> createState() => _AuthPageState();
 }
 
 class _AuthPageState extends State<_AuthPage> {
   late bool signup = widget.signup;
   bool showPass = false, showConfirm = false, busy = false;
+  int failCount = 0;
+  DateTime? lockedUntil;
+  Timer? _lockTimer;
+  int get lockSecondsLeft => lockedUntil == null ? 0
+      : lockedUntil!.difference(DateTime.now()).inSeconds.clamp(0, 9999);
+  bool get locked => lockSecondsLeft > 0;
+
+  @override void initState() {
+    super.initState();
+    _loadLock();
+  }
+
+  Future<void> _loadLock() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      failCount = prefs.getInt('login_fail_count') ?? 0;
+      final until = prefs.getInt('login_locked_until') ?? 0;
+      lockedUntil = until > DateTime.now().millisecondsSinceEpoch
+          ? DateTime.fromMillisecondsSinceEpoch(until) : null;
+    });
+    _startLockTimer();
+  }
+
+  void _startLockTimer() {
+    _lockTimer?.cancel();
+    if (!locked) return;
+    _lockTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {});
+      if (!locked) _lockTimer?.cancel();
+    });
+  }
+
+  Future<void> _recordFailure() async {
+    final prefs = await SharedPreferences.getInstance();
+    failCount++;
+    if (failCount >= 5) {
+      lockedUntil = DateTime.now().add(const Duration(minutes: 5));
+      failCount = 0;
+      await prefs.setInt('login_locked_until',
+          lockedUntil!.millisecondsSinceEpoch);
+      _startLockTimer();
+    }
+    await prefs.setInt('login_fail_count', failCount);
+    if (mounted) setState(() {});
+  }
+
+  Future<void> _clearFailures() async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('login_fail_count');
+    await prefs.remove('login_locked_until');
+    failCount = 0;
+    lockedUntil = null;
+  }
   final form = GlobalKey<FormState>();
   final name = TextEditingController(), email = TextEditingController(),
         city = TextEditingController(), pass = TextEditingController(),
@@ -1353,7 +1504,7 @@ class _AuthPageState extends State<_AuthPage> {
 
   @override void dispose() {
     name.dispose(); email.dispose(); city.dispose();
-    pass.dispose(); confirm.dispose();
+    pass.dispose(); confirm.dispose(); _lockTimer?.cancel();
     super.dispose();
   }
 
@@ -1364,6 +1515,7 @@ class _AuthPageState extends State<_AuthPage> {
       suffixIcon: suffix, border: const UnderlineInputBorder());
 
   Future<void> submit() async {
+    if (!signup && locked) return;
     if (!(form.currentState?.validate() ?? false)) return;
     setState(() => busy = true);
     final err = await widget.onAuth(name.text.trim(),
@@ -1371,22 +1523,34 @@ class _AuthPageState extends State<_AuthPage> {
     if (!mounted) return;
     setState(() => busy = false);
     if (err != null) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(err)));
+      if (!signup) await _recordFailure();
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
+        !signup && locked
+          ? t('محاولات كثيرة خاطئة، انتظر 5 دقائق ثم حاول',
+              'Zu viele Fehlversuche, 5 Minuten warten')
+          : !signup && failCount > 0
+            ? '$err (${t('المحاولة', 'Versuch')} $failCount/5)'
+            : err)));
     } else {
+      await _clearFailures();
+      if (!mounted) return;
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-        signup ? t('تم إنشاء حسابك', 'Konto erstellt')
+        signup ? t('تم إنشاء حسابك، أرسلنا رابط تأكيد إلى بريدك (رابط وليس رمزاً)',
+                   'Konto erstellt, Bestätigungslink per E-Mail gesendet')
                : t('أهلاً بعودتك', 'Willkommen zurück'))));
     }
   }
 
-  Widget social(String label, IconData icon) => OutlinedButton(
+  Widget social(String label, IconData icon,
+      Future<String?> Function() handler) => OutlinedButton(
     style: OutlinedButton.styleFrom(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       padding: const EdgeInsets.symmetric(vertical: 12)),
     onPressed: () async {
           setState(() => busy = true);
-          final err = await widget.onGoogle();
+          final err = await handler();
           if (!mounted) return;
           setState(() => busy = false);
           if (err != null) {
@@ -1476,13 +1640,21 @@ class _AuthPageState extends State<_AuthPage> {
                       backgroundColor: const Color(0xFF3B4FD8),
                       shape: RoundedRectangleBorder(
                         borderRadius: BorderRadius.circular(14))),
-                    onPressed: busy ? null : submit,
+                    onPressed: (busy || (!signup && locked)) ? null : submit,
                     child: busy
                       ? const SizedBox(width: 22, height: 22,
                           child: CircularProgressIndicator(color: Colors.white))
                       : Text(signup ? t('إنشاء حساب', 'Create account')
                                     : t('تسجيل الدخول', 'Log in'),
                           style: const TextStyle(fontSize: 17)))),
+                if (!signup && locked)
+                  Padding(padding: const EdgeInsets.only(top: 10),
+                    child: Text(
+                      t('توقف مؤقتاً بعد 5 محاولات خاطئة، حاول بعد ${lockSecondsLeft ~/ 60}:${(lockSecondsLeft % 60).toString().padLeft(2, '0')}',
+                        'Nach 5 Fehlversuchen gesperrt, erneut in ${lockSecondsLeft ~/ 60}:${(lockSecondsLeft % 60).toString().padLeft(2, '0')}'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(color: Colors.red,
+                          fontWeight: FontWeight.bold))),
                 if (!signup)
                   Align(alignment: AlignmentDirectional.centerEnd,
                     child: TextButton(
@@ -1520,7 +1692,10 @@ class _AuthPageState extends State<_AuthPage> {
                 ]),
                 const SizedBox(height: 14),
                 SizedBox(width: double.infinity,
-                  child: social('Google', Icons.g_mobiledata)),
+                  child: social('Google', Icons.g_mobiledata, widget.onGoogle)),
+                const SizedBox(height: 10),
+                SizedBox(width: double.infinity,
+                  child: social('Facebook', Icons.facebook, widget.onFacebook)),
                 const SizedBox(height: 16),
                 TextButton(
                   onPressed: () => setState(() => signup = !signup),
