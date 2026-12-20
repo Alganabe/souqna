@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
@@ -40,11 +41,11 @@ class Listing {
     required this.condition, required this.seller, required this.descAr,
     required this.descDe, required this.icon, required this.color,
     this.negotiable = true, this.ownerId = '', this.demo = false,
-    this.payment = 'cash', this.photoPath, this.createdAtMs = 0});
+    this.payment = 'cash', this.photoPath, this.imageUrl, this.createdAtMs = 0});
   final String id; final String titleAr, titleDe, city, category, condition;
   final String seller, descAr, descDe, ownerId; final int price;
   final IconData icon; final Color color; final bool negotiable, demo;
-  final String payment; final String? photoPath; final int createdAtMs;
+  final String payment; final String? photoPath; final String? imageUrl; final int createdAtMs;
 }
 
 class Cat { const Cat(this.key, this.ar, this.de, this.icon, this.color);
@@ -233,6 +234,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
       negotiable: (d['negotiable'] as bool?) ?? true,
       ownerId: (d['ownerId'] as String?) ?? '',
       payment: (d['payment'] as String?) ?? 'cash',
+      imageUrl: d['imageUrl'] as String?,
       createdAtMs: (d['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0,
     );
   }
@@ -400,12 +402,57 @@ class _SouqnaAppState extends State<SouqnaApp> {
     }
   }
 
+
+  Future<String> _uploadToCloudinary(String path) async {
+    final file = File(path);
+    final bytes = await file.readAsBytes();
+    if (bytes.length > 5 * 1024 * 1024) throw Exception('too-large');
+    final boundary = 'souqna${DateTime.now().millisecondsSinceEpoch}';
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 20);
+    try {
+      final req = await client.postUrl(Uri.parse(
+          'https://api.cloudinary.com/v1_1/rx1qrsmq/image/upload'));
+      req.headers.set(HttpHeaders.contentTypeHeader,
+          'multipart/form-data; boundary=$boundary');
+      void field(String name, String value) {
+        req.write('--$boundary\r\nContent-Disposition: form-data; '
+            'name="$name"\r\n\r\n$value\r\n');
+      }
+      field('upload_preset', 'souqna_unsigned');
+      field('folder', 'souqna');
+      req.write('--$boundary\r\nContent-Disposition: form-data; name="file"; '
+          'filename="listing.jpg"\r\nContent-Type: image/jpeg\r\n\r\n');
+      req.add(bytes);
+      req.write('\r\n--$boundary--\r\n');
+      final resp = await req.close().timeout(const Duration(seconds: 60));
+      final body = await resp.transform(utf8.decoder).join();
+      if (resp.statusCode != 200) throw Exception('upload-${resp.statusCode}');
+      final url = (jsonDecode(body) as Map)['secure_url'] as String?;
+      if (url == null || !url.startsWith('https://res.cloudinary.com/')) {
+        throw Exception('bad-url');
+      }
+      return url;
+    } finally {
+      client.close(force: true);
+    }
+  }
+
   Future<String?> _publishListing(Listing draft) async {
     if (!loggedIn) {
       return t('سجّل دخولك أولاً', 'Bitte zuerst anmelden');
     }
+    String? imageUrl;
+    if (draft.photoPath != null) {
+      try {
+        imageUrl = await _uploadToCloudinary(draft.photoPath!);
+      } catch (_) {
+        return t('تعذر رفع الصورة، تحقق من الإنترنت وحاول من جديد',
+            'Foto-Upload fehlgeschlagen, Internet prüfen und erneut versuchen');
+      }
+    }
     try {
       await FirebaseFirestore.instance.collection('listings').add({
+        if (imageUrl != null) 'imageUrl': imageUrl,
         'ownerId': uid,
         'sellerName': userName ?? 'Souqna',
         'title': draft.titleAr,
@@ -617,6 +664,14 @@ class _SouqnaAppState extends State<SouqnaApp> {
   }
 
   Widget _thumb(Listing l, double h) {
+    if (l.imageUrl != null && l.imageUrl!.isNotEmpty) {
+      return ClipRRect(borderRadius: BorderRadius.circular(14),
+        child: Image.network(l.imageUrl!, height: h,
+          width: double.infinity, fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => Container(height: h,
+            width: double.infinity, color: l.color.withValues(alpha:.35),
+            child: Icon(l.icon, size: h * .45, color: Colors.white))));
+    }
     if (l.photoPath != null && File(l.photoPath!).existsSync()) {
       return ClipRRect(borderRadius: BorderRadius.circular(14),
         child: Image.file(File(l.photoPath!), height: h,
@@ -1175,8 +1230,8 @@ class _PublishFormState extends State<_PublishForm> {
       const SizedBox(height: 14),
       InkWell(onTap: () async {
           final picked = await ImagePicker()
-              .pickImage(source: ImageSource.gallery, maxWidth: 1280,
-              imageQuality: 70);
+              .pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024,
+              imageQuality: 65);
           if (picked != null && mounted) {
             setState(() => photoPath = picked.path);
           }
@@ -1194,8 +1249,8 @@ class _PublishFormState extends State<_PublishForm> {
                 Text(t('أضف صورة من هاتفك','Foto vom Handy hinzufügen')),
               ]))),
       Padding(padding: const EdgeInsets.only(top: 6),
-        child: Text(t('الصورة للمعاينة على هاتفك حالياً؛ رفعها لكل الناس يأتي بعد تفعيل تخزين الصور.',
-                      'Foto ist aktuell nur Vorschau auf deinem Handy; Upload für alle kommt mit dem Speicher.'),
+        child: Text(t('الصورة تُرفع مع الإعلان وتظهر لكل الناس.',
+                      'Das Foto wird mit der Anzeige hochgeladen und ist für alle sichtbar.'),
           style: const TextStyle(fontSize: 12, color: Colors.black54))),
       const SizedBox(height: 14),
       TextField(controller: title, maxLength: 80, decoration: dec(t('العنوان','Titel'), Icons.title)),
