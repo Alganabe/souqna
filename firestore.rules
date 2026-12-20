@@ -11,7 +11,7 @@ service cloud.firestore {
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function validListing(d) {
       return d.keys().hasOnly(['ownerId','title','description','price','city',
-              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl','imageUrls','currency','country'])
+              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl','imageUrls','currency','country','sellerPhotoUrl'])
         && d.title is string && d.title.size() >= 3 && d.title.size() <= 80
         && d.description is string && d.description.size() <= 2000
         && d.price is number && d.price >= 0 && d.price <= 10000000
@@ -30,6 +30,11 @@ service cloud.firestore {
               && d.imageUrls.size() >= 1 && d.imageUrls.size() <= 8
               && d.imageUrls[0] is string
               && d.imageUrls[0].matches('https://res\\.cloudinary\\.com/rx1qrsmq/.*')))
+        && (!('sellerPhotoUrl' in d) || (d.sellerPhotoUrl is string
+              && d.sellerPhotoUrl.size() <= 500
+              && (d.sellerPhotoUrl == ''
+                  || d.sellerPhotoUrl.matches('https://res\\.cloudinary\\.com/rx1qrsmq/.*')
+                  || d.sellerPhotoUrl.matches('https://lh3\\.googleusercontent\\.com/.*'))))
         && (!('currency' in d) || (d.currency is string
               && d.currency.matches('[A-Z]{3}')))
         && (!('country' in d) || (d.country is string
@@ -41,13 +46,25 @@ service cloud.firestore {
     match /users/{uid} {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid)
+        && (!('photoUrl' in request.resource.data)
+            || (request.resource.data.photoUrl is string
+                && request.resource.data.photoUrl.size() <= 500))
+        && (!('fcmToken' in request.resource.data)
+            || (request.resource.data.fcmToken is string
+                && request.resource.data.fcmToken.size() <= 300))
         && request.resource.data.keys().hasOnly(
-             ['name','email','city','createdAt','country','currency'])
+             ['name','email','city','createdAt','country','currency','photoUrl','fcmToken'])
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 80;
       allow update: if isOwner(uid)
+        && (!('photoUrl' in request.resource.data)
+            || (request.resource.data.photoUrl is string
+                && request.resource.data.photoUrl.size() <= 500))
+        && (!('fcmToken' in request.resource.data)
+            || (request.resource.data.fcmToken is string
+                && request.resource.data.fcmToken.size() <= 300))
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','city','country','currency']);
+             .hasOnly(['name','city','country','currency','photoUrl','fcmToken']);
       allow delete: if isOwner(uid) || isAdmin();
 
       // Favorites: owner only.
