@@ -345,7 +345,10 @@ class _SouqnaAppState extends State<SouqnaApp> {
   bool isFounder = false;
   String aboutText = '';
   List<({String label, String url})> contactLinks = const [
-    (label: 'Instagram @j_t_qq', url: 'https://www.instagram.com/j_t_qq'),
+    (
+      label: 'Facebook',
+      url: 'https://www.facebook.com/share/1ADaKMRJTH/'
+    ),
   ];
   static const defaultAboutAr =
       'سوقنا تطبيق بيع وشراء بسيط وآمن: انشر إعلانك بالصور، تصفح إعلانات الناس حسب البلد والعملة، وراسل البائع مباشرة داخل التطبيق. الدفع كاش عند الاستلام أو بالاتفاق بين الطرفين.';
