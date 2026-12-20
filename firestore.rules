@@ -11,7 +11,7 @@ service cloud.firestore {
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function validListing(d) {
       return d.keys().hasOnly(['ownerId','title','description','price','city',
-              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl','imageUrls','currency','country','sellerPhotoUrl'])
+              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl','imageUrls','currency','country','sellerPhotoUrl','reportCount'])
         && d.title is string && d.title.size() >= 3 && d.title.size() <= 80
         && d.description is string && d.description.size() <= 2000
         && d.price is number && d.price >= 0 && d.price <= 10000000
@@ -38,7 +38,9 @@ service cloud.firestore {
         && (!('currency' in d) || (d.currency is string
               && d.currency.matches('[A-Z]{3}')))
         && (!('country' in d) || (d.country is string
-              && d.country.matches('[A-Z]{2}')));
+              && d.country.matches('[A-Z]{2}')))
+        && (!('reportCount' in d) || (d.reportCount is int
+              && d.reportCount >= 0 && d.reportCount <= 100000));
     }
 
     // Profiles: owner reads/writes own doc; admin reads all.
@@ -80,13 +82,43 @@ service cloud.firestore {
     match /listings/{listingId} {
       allow read: if resource.data.status == 'active' || isAdmin()
         || isOwner(resource.data.ownerId);
+      // New listings start active with zero reports.
       allow create: if signedIn()
         && request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.status == 'active'
+        && (!('reportCount' in request.resource.data)
+            || request.resource.data.reportCount == 0)
         && validListing(request.resource.data);
-      allow update: if (isOwner(resource.data.ownerId)
+      // Owner: edit own listing, but cannot reset reportCount and cannot
+      // un-hide a listing hidden by reports/admin (status active/sold only,
+      // and only while it is not hidden).
+      // Reporter: in the same transaction that creates their one report
+      // (reports/{listingId}_{uid}), bump reportCount by exactly 1 and
+      // auto-hide at >= 3. Nothing else may change.
+      // Admin (founder): hide/show/delete/edit anything.
+      allow update: if isAdmin()
+        || (isOwner(resource.data.ownerId)
           && request.resource.data.ownerId == resource.data.ownerId
+          && resource.data.status != 'hidden'
+          && request.resource.data.status in ['active', 'sold']
+          && request.resource.data.get('reportCount', 0)
+               == resource.data.get('reportCount', 0)
           && validListing(request.resource.data))
-        || isAdmin();
+        || (signedIn()
+          && request.auth.uid != resource.data.ownerId
+          && resource.data.status == 'active'
+          && request.resource.data.diff(resource.data).affectedKeys()
+               .hasOnly(['reportCount', 'status', 'updatedAt'])
+          && request.resource.data.reportCount
+               == resource.data.get('reportCount', 0) + 1
+          && request.resource.data.status
+               == (request.resource.data.reportCount >= 3
+                   ? 'hidden' : 'active')
+          && !exists(/databases/$(database)/documents/reports/$(listingId + '_' + request.auth.uid))
+          && getAfter(/databases/$(database)/documents/reports/$(listingId + '_' + request.auth.uid)).data.reporterId
+               == request.auth.uid
+          && getAfter(/databases/$(database)/documents/reports/$(listingId + '_' + request.auth.uid)).data.listingId
+               == listingId);
       allow delete: if isOwner(resource.data.ownerId) || isAdmin();
     }
 
@@ -116,13 +148,33 @@ service cloud.firestore {
       }
     }
 
-    // Reports: signed-in users create, only admin reads/updates.
+    // Reports: one per user per listing — the doc id must be
+    // {listingId}_{reporterUid}, so nobody can report twice to force a hide.
+    // Signed-in users create their own; only admin reads/dismisses.
     match /reports/{reportId} {
       allow create: if signedIn()
+        && reportId == request.resource.data.listingId + '_' + request.auth.uid
         && request.resource.data.reporterId == request.auth.uid
-        && request.resource.data.reason is string
-        && request.resource.data.reason.size() <= 500;
-      allow read, update, delete: if isAdmin();
+        && request.resource.data.keys().hasOnly(
+             ['reporterId','listingId','ownerId','listingTitle','sellerName','reason','createdAt'])
+        && request.resource.data.listingId is string
+        && request.resource.data.listingId.size() >= 1
+        && request.resource.data.listingId.size() <= 128
+        && request.resource.data.ownerId is string
+        && request.resource.data.ownerId != request.auth.uid
+        && request.resource.data.listingTitle is string
+        && request.resource.data.listingTitle.size() <= 80
+        && request.resource.data.sellerName is string
+        && request.resource.data.sellerName.size() <= 80
+        && request.resource.data.reason in
+             ['inappropriate','scam','wrong','sold','other']
+        && request.resource.data.createdAt == request.time
+        && exists(/databases/$(database)/documents/listings/$(request.resource.data.listingId));
+      // Reporter may get (not list) their own report doc so the app can
+      // check "already reported" inside the transaction.
+      allow get: if isAdmin()
+        || (signedIn() && reportId.matches('.*_' + request.auth.uid));
+      allow list, update, delete: if isAdmin();
     }
 
     // App config (About text + founder contact links):

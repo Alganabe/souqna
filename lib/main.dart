@@ -27,6 +27,50 @@ const facebookAppId = '1845157333406592';
 const googleServerClientId =
     '122988780723-bkaie796cmv8bhsl4p18dg589v6230sq.apps.googleusercontent.com';
 
+// Moderation: banned words blocked in listing title/description.
+// Arabic entries match as substrings after normalization; Latin entries
+// match whole words (prefix match for stems ending in '*').
+const bannedWords = <String>[
+  // Arabic: porn / sexual / prostitution / profanity / drugs
+  'اباحي', 'اباحية', 'بورنو', 'سكس', 'جنسي', 'جنسية', 'عاري', 'عارية',
+  'دعارة', 'عاهرة', 'قحبة', 'شرموطة', 'نيك', 'مخدرات', 'حشيش',
+  'كوكايين', 'هيروين', 'ترامادول',
+  // English / German
+  'porn*', 'sex', 'nude*', 'erotic*', 'erotik*', 'escort', 'prostitut*',
+  'fuck*', 'bitch', 'hurensohn', 'schlampe', 'ficken', 'nackt*',
+  'kokain', 'heroin',
+];
+
+String _normalizeForFilter(String input) {
+  var out = input.toLowerCase();
+  const map = {
+    'إ': 'ا', 'أ': 'ا', 'آ': 'ا', 'ة': 'ه', 'ى': 'ي', 'ؤ': 'و', 'ئ': 'ي',
+    'ـ': '',
+  };
+  map.forEach((k, v) => out = out.replaceAll(k, v));
+  // Strip Arabic diacritics.
+  out = out.replaceAll(RegExp(r'[\u064B-\u0652\u0670]'), '');
+  return out;
+}
+
+/// True when [text] contains a banned word (title/description filter).
+bool containsBannedWord(String text) {
+  final norm = _normalizeForFilter(text);
+  for (final raw in bannedWords) {
+    final w = _normalizeForFilter(raw);
+    final isLatin = RegExp(r'^[a-z]').hasMatch(w);
+    if (!isLatin) {
+      if (norm.contains(w)) return true;
+    } else if (w.endsWith('*')) {
+      final stem = w.substring(0, w.length - 1);
+      if (RegExp('(^|[^a-z])$stem').hasMatch(norm)) return true;
+    } else {
+      if (RegExp('(^|[^a-z])$w([^a-z]|\$)').hasMatch(norm)) return true;
+    }
+  }
+  return false;
+}
+
 final _localNotifications = FlutterLocalNotificationsPlugin();
 bool _notifReady = false;
 Future<void> initLocalNotifications() async {
@@ -119,7 +163,9 @@ class Listing {
       this.country = '',
       this.sellerPhotoUrl,
       this.photoPaths = const [],
-      this.imageUrls = const []});
+      this.imageUrls = const [],
+      this.status = 'active',
+      this.reportCount = 0});
   final String id;
   final String titleAr, titleDe, city, category, condition;
   final String seller, descAr, descDe, ownerId;
@@ -134,6 +180,8 @@ class Listing {
   final String currency, country;
   final String? sellerPhotoUrl;
   final List<String> photoPaths, imageUrls;
+  final String status;
+  final int reportCount;
   List<String> get images => imageUrls.isNotEmpty
       ? imageUrls
       : (imageUrl != null && imageUrl!.isNotEmpty ? [imageUrl!] : const []);
@@ -587,8 +635,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
     });
   }
 
-  Listing _listingFromDoc(QueryDocumentSnapshot<Map<String, dynamic>> doc) {
-    final d = doc.data();
+  Listing _listingFromDoc(DocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data() ?? const <String, dynamic>{};
     final catKey = (d['category'] as String?) ?? 'electronics';
     final cat = cats.firstWhere((c) => c.key == catKey, orElse: () => cats[1]);
     final title = (d['title'] as String?) ?? '';
@@ -617,6 +665,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
       currency: (d['currency'] as String?) ?? 'EUR',
       sellerPhotoUrl: d['sellerPhotoUrl'] as String?,
       country: (d['country'] as String?) ?? '',
+      status: (d['status'] as String?) ?? 'active',
+      reportCount: (d['reportCount'] as num?)?.toInt() ?? 0,
       createdAtMs: (d['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0,
     );
   }
@@ -884,6 +934,11 @@ class _SouqnaAppState extends State<SouqnaApp> {
     if (!loggedIn) {
       return t('سجّل دخولك أولاً', 'Bitte zuerst anmelden');
     }
+    if (containsBannedWord(draft.titleAr) ||
+        containsBannedWord(draft.descAr)) {
+      return t('الإعلان يحتوي كلمات ممنوعة، عدّل العنوان أو الوصف',
+          'Anzeige enthält verbotene Wörter, Titel/Beschreibung ändern');
+    }
     final imageUrls = <String>[];
     for (final path in draft.localPhotos.take(8)) {
       try {
@@ -913,6 +968,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
         'negotiable': draft.negotiable,
         'payment': draft.payment,
         'status': 'active',
+        'reportCount': 0,
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
       });
@@ -1474,12 +1530,41 @@ class _SouqnaAppState extends State<SouqnaApp> {
                         : Icons.favorite_border),
                     label: Text(t('المفضلة', 'Merkliste')),
                     onPressed: () => _toggleFav(l)),
+                if (isFounder && !l.demo) ...[
+                  const SizedBox(height: 16),
+                  const Divider(),
+                  Text(
+                      t('إشراف المؤسس (بلاغات: ${l.reportCount})',
+                          'Gründer-Moderation (Meldungen: ${l.reportCount})'),
+                      style: const TextStyle(fontWeight: FontWeight.bold)),
+                  const SizedBox(height: 8),
+                  Wrap(spacing: 8, children: [
+                    if (l.status != 'hidden')
+                      OutlinedButton.icon(
+                          icon: const Icon(Icons.visibility_off),
+                          label: Text(t('إخفاء الإعلان', 'Verstecken')),
+                          onPressed: () =>
+                              _adminSetListingStatus(ctx, l.id, 'hidden')),
+                    if (l.status == 'hidden')
+                      OutlinedButton.icon(
+                          icon: const Icon(Icons.visibility),
+                          label: Text(t('إظهار الإعلان', 'Anzeigen')),
+                          onPressed: () =>
+                              _adminSetListingStatus(ctx, l.id, 'active')),
+                    OutlinedButton.icon(
+                        icon: const Icon(Icons.delete_forever,
+                            color: Colors.red),
+                        label: Text(t('حذف نهائي', 'Endgültig löschen'),
+                            style: const TextStyle(color: Colors.red)),
+                        onPressed: () => _adminDeleteListing(ctx, l)),
+                  ]),
+                ],
               ]),
             ))));
   }
 
   void _report(BuildContext ctx, Listing l) {
-    var reason = 'scam';
+    var reason = 'inappropriate';
     showDialog<void>(
         context: ctx,
         builder: (d) => StatefulBuilder(
@@ -1487,11 +1572,13 @@ class _SouqnaAppState extends State<SouqnaApp> {
                     title: Text(t('إبلاغ عن الإعلان', 'Anzeige melden')),
                     content: Column(mainAxisSize: MainAxisSize.min, children: [
                       Text(loggedIn && !l.demo
-                          ? t('اختر السبب، وسيصل بلاغك للإدارة للمراجعة.',
-                              'Grund wählen, Meldung geht an die Verwaltung.')
+                          ? t('اختر السبب، وسيصل بلاغك للإدارة للمراجعة. الإعلان يُخفى تلقائياً بعد 3 بلاغات.',
+                              'Grund wählen. Nach 3 Meldungen wird die Anzeige automatisch versteckt.')
                           : t('سجّل دخولك لإرسال بلاغ حقيقي.',
                               'Zum Melden bitte anmelden.')),
                       for (final r in [
+                        ('inappropriate',
+                            t('صور / محتوى غير لائق', 'Unangemessene Inhalte')),
                         ('scam', t('احتيال / نصب', 'Betrug')),
                         ('wrong', t('معلومات خاطئة', 'Falsche Angaben')),
                         ('sold', t('المنتج مباع', 'Bereits verkauft')),
@@ -1512,31 +1599,67 @@ class _SouqnaAppState extends State<SouqnaApp> {
                           onPressed: () async {
                             Navigator.pop(d);
                             if (!loggedIn || l.demo) return;
-                            try {
-                              await FirebaseFirestore.instance
-                                  .collection('reports')
-                                  .add({
-                                'reporterId': uid,
-                                'listingId': l.id,
-                                'ownerId': l.ownerId,
-                                'reason': reason,
-                                'createdAt': FieldValue.serverTimestamp(),
-                              });
+                            if (_isMine(l)) {
                               if (ctx.mounted) {
                                 ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
-                                    content: Text(t('تم إرسال البلاغ',
-                                        'Meldung gesendet'))));
+                                    content: Text(t(
+                                        'هذا إعلانك، ما تكدر تبلّغ عنه',
+                                        'Das ist deine eigene Anzeige'))));
                               }
-                            } catch (_) {
-                              if (ctx.mounted) {
-                                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
-                                    content: Text(t('تعذر إرسال البلاغ الآن',
-                                        'Meldung konnte nicht gesendet werden'))));
-                              }
+                              return;
+                            }
+                            final msg = await _submitReport(l, reason);
+                            if (ctx.mounted) {
+                              ScaffoldMessenger.of(ctx).showSnackBar(
+                                  SnackBar(content: Text(msg)));
                             }
                           },
                           child: Text(t('إبلاغ', 'Melden'))),
                     ])));
+  }
+
+  /// One report per user per listing (deterministic doc id). In a single
+  /// transaction: create the report, bump reportCount, and auto-hide the
+  /// listing when the count reaches 3. Firestore rules enforce the same.
+  Future<String> _submitReport(Listing l, String reason) async {
+    final db = FirebaseFirestore.instance;
+    final reportRef = db.collection('reports').doc('${l.id}_$uid');
+    final listingRef = db.collection('listings').doc(l.id);
+    try {
+      final outcome = await db.runTransaction<String>((tx) async {
+        final reportSnap = await tx.get(reportRef);
+        if (reportSnap.exists) return 'already';
+        final listingSnap = await tx.get(listingRef);
+        if (!listingSnap.exists) return 'gone';
+        final data = listingSnap.data()!;
+        final count = ((data['reportCount'] as num?)?.toInt() ?? 0) + 1;
+        tx.set(reportRef, {
+          'reporterId': uid,
+          'listingId': l.id,
+          'ownerId': l.ownerId,
+          'listingTitle': l.titleAr,
+          'sellerName': l.seller,
+          'reason': reason,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        tx.update(listingRef, {
+          'reportCount': count,
+          'status': count >= 3 ? 'hidden' : (data['status'] ?? 'active'),
+          'updatedAt': FieldValue.serverTimestamp(),
+        });
+        return count >= 3 ? 'hidden' : 'sent';
+      });
+      return switch (outcome) {
+        'already' => t('أنت بلّغت عن هذا الإعلان من قبل',
+            'Du hast diese Anzeige schon gemeldet'),
+        'gone' => t('الإعلان غير موجود بعد', 'Anzeige nicht mehr vorhanden'),
+        'hidden' => t('تم إرسال البلاغ وإخفاء الإعلان للمراجعة',
+            'Meldung gesendet, Anzeige zur Prüfung versteckt'),
+        _ => t('تم إرسال البلاغ', 'Meldung gesendet'),
+      };
+    } catch (_) {
+      return t('تعذر إرسال البلاغ الآن', 'Meldung konnte nicht gesendet werden');
+    }
   }
 
   void _block(BuildContext ctx, Listing l) {
@@ -1838,6 +1961,15 @@ class _SouqnaAppState extends State<SouqnaApp> {
                 'Über uns & Kontakt bearbeiten (Gründer)')),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => _editAppConfig(context)),
+      if (isFounder)
+        ListTile(
+            leading: const Icon(Icons.flag, color: Colors.red),
+            title: Text(t('بلاغات الإعلانات (المؤسس)',
+                'Anzeigen-Meldungen (Gründer)')),
+            subtitle: Text(t('مراجعة البلاغات والإعلانات المخفية',
+                'Meldungen und versteckte Anzeigen prüfen')),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _adminReportsPage(context)),
       const Divider(height: 36),
       Text(t('الإعدادات', 'Einstellungen'),
           style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
@@ -2108,6 +2240,269 @@ class _SouqnaAppState extends State<SouqnaApp> {
             ))));
   }
 
+
+  String _reportReasonLabel(String r) => switch (r) {
+        'inappropriate' => t('صور / محتوى غير لائق', 'Unangemessene Inhalte'),
+        'scam' => t('احتيال / نصب', 'Betrug'),
+        'wrong' => t('معلومات خاطئة', 'Falsche Angaben'),
+        'sold' => t('المنتج مباع', 'Bereits verkauft'),
+        _ => t('سبب آخر', 'Anderer Grund'),
+      };
+
+  Future<void> _adminSetListingStatus(
+      BuildContext ctx, String listingId, String status) async {
+    try {
+      await FirebaseFirestore.instance
+          .collection('listings')
+          .doc(listingId)
+          .update(
+              {'status': status, 'updatedAt': FieldValue.serverTimestamp()});
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+            content: Text(status == 'hidden'
+                ? t('تم إخفاء الإعلان', 'Anzeige versteckt')
+                : t('تم إظهار الإعلان', 'Anzeige wieder sichtbar'))));
+      }
+    } catch (_) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+            content: Text(t('تعذر التحديث — تأكد أن حسابك مؤسس (admin)',
+                'Fehlgeschlagen – Admin-Recht nötig'))));
+      }
+    }
+  }
+
+  Future<void> _adminDeleteListing(BuildContext ctx, Listing l) async {
+    final ok = await showDialog<bool>(
+        context: ctx,
+        builder: (d) => AlertDialog(
+                title: Text(t('حذف الإعلان نهائياً؟', 'Anzeige endgültig löschen?')),
+                content: Text(l.titleAr),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(d, false),
+                      child: Text(t('إلغاء', 'Abbrechen'))),
+                  FilledButton(
+                      onPressed: () => Navigator.pop(d, true),
+                      child: Text(t('حذف', 'Löschen'))),
+                ]));
+    if (ok != true) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('listings')
+          .doc(l.id)
+          .delete();
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+            content: Text(t('تم حذف الإعلان', 'Anzeige gelöscht'))));
+        Navigator.of(ctx).maybePop();
+      }
+    } catch (_) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+            content: Text(t('تعذر الحذف — تأكد أن حسابك مؤسس (admin)',
+                'Löschen fehlgeschlagen – Admin-Recht nötig'))));
+      }
+    }
+  }
+
+  Future<void> _adminOpenListing(BuildContext ctx, String listingId) async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('listings')
+          .doc(listingId)
+          .get();
+      if (!doc.exists) {
+        if (ctx.mounted) {
+          ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+              content:
+                  Text(t('الإعلان محذوف أصلاً', 'Anzeige bereits gelöscht'))));
+        }
+        return;
+      }
+      if (ctx.mounted) _detail(ctx, _listingFromDoc(doc));
+    } catch (_) {
+      if (ctx.mounted) {
+        ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+            content: Text(t('تعذر فتح الإعلان', 'Anzeige nicht zu öffnen'))));
+      }
+    }
+  }
+
+  /// Founder-only moderation: all reports + auto-hidden listings.
+  /// Server rules only let admin=true read reports / hidden listings.
+  void _adminReportsPage(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute(
+        builder: (ctx) => Directionality(
+            textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
+            child: Scaffold(
+              appBar: AppBar(
+                  title: Text(t('بلاغات الإعلانات', 'Anzeigen-Meldungen'))),
+              body: ListView(padding: const EdgeInsets.all(16), children: [
+                Text(t('البلاغات', 'Meldungen'),
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('reports')
+                        .orderBy('createdAt', descending: true)
+                        .limit(100)
+                        .snapshots(),
+                    builder: (ctx, snap) {
+                      if (snap.hasError) {
+                        return Text(t(
+                            'تعذر قراءة البلاغات — تأكد أن حسابك مؤسس (admin) وأن القواعد منشورة',
+                            'Meldungen nicht lesbar – Admin-Recht/Regeln prüfen'));
+                      }
+                      if (!snap.hasData) {
+                        return const Center(
+                            child: CircularProgressIndicator());
+                      }
+                      final docs = snap.data!.docs;
+                      if (docs.isEmpty) {
+                        return Text(
+                            t('لا بلاغات بعد 🎉', 'Noch keine Meldungen 🎉'));
+                      }
+                      return Column(children: [
+                        for (final doc in docs)
+                          Builder(builder: (ctx) {
+                            final d = doc.data();
+                            final when = (d['createdAt'] as Timestamp?)
+                                ?.toDate();
+                            return Card(
+                                child: ListTile(
+                              leading: const Icon(Icons.flag,
+                                  color: Colors.red),
+                              title: Text(
+                                  '${_reportReasonLabel((d['reason'] as String?) ?? '')} • ${(d['listingTitle'] as String?) ?? ''}'),
+                              subtitle: Text(
+                                  '${t('البائع', 'Verkäufer')}: ${(d['sellerName'] as String?) ?? '-'}'
+                                  '${when == null ? '' : '\n${when.day}/${when.month}/${when.year} ${when.hour}:${when.minute.toString().padLeft(2, '0')}'}'),
+                              isThreeLine: when != null,
+                              trailing: PopupMenuButton<String>(
+                                  onSelected: (v) async {
+                                    final listingId =
+                                        (d['listingId'] as String?) ?? '';
+                                    if (v == 'open') {
+                                      _adminOpenListing(ctx, listingId);
+                                    } else if (v == 'hide') {
+                                      _adminSetListingStatus(
+                                          ctx, listingId, 'hidden');
+                                    } else if (v == 'deleteListing') {
+                                      final listing = Listing(
+                                          id: listingId,
+                                          titleAr:
+                                              (d['listingTitle'] as String?) ??
+                                                  '',
+                                          titleDe: '',
+                                          price: 0,
+                                          city: '',
+                                          category: 'electronics',
+                                          condition: 'used',
+                                          seller: '',
+                                          descAr: '',
+                                          descDe: '',
+                                          icon: Icons.storefront,
+                                          color: Colors.grey);
+                                      _adminDeleteListing(ctx, listing);
+                                    } else if (v == 'dismiss') {
+                                      await doc.reference.delete();
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                        PopupMenuItem(
+                                            value: 'open',
+                                            child: Text(t('فتح الإعلان',
+                                                'Anzeige öffnen'))),
+                                        PopupMenuItem(
+                                            value: 'hide',
+                                            child: Text(t('إخفاء الإعلان',
+                                                'Anzeige verstecken'))),
+                                        PopupMenuItem(
+                                            value: 'deleteListing',
+                                            child: Text(t('حذف الإعلان نهائياً',
+                                                'Anzeige endgültig löschen'))),
+                                        PopupMenuItem(
+                                            value: 'dismiss',
+                                            child: Text(t('تجاهل البلاغ',
+                                                'Meldung verwerfen'))),
+                                      ]),
+                              onTap: () => _adminOpenListing(
+                                  ctx, (d['listingId'] as String?) ?? ''),
+                            ));
+                          }),
+                      ]);
+                    }),
+                const Divider(height: 40),
+                Text(t('الإعلانات المخفية (للمراجعة)', 'Versteckte Anzeigen'),
+                    style: const TextStyle(
+                        fontSize: 18, fontWeight: FontWeight.bold)),
+                const SizedBox(height: 8),
+                StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+                    stream: FirebaseFirestore.instance
+                        .collection('listings')
+                        .where('status', isEqualTo: 'hidden')
+                        .limit(50)
+                        .snapshots(),
+                    builder: (ctx, snap) {
+                      if (snap.hasError) {
+                        return Text(t('تعذر قراءة الإعلانات المخفية',
+                            'Versteckte Anzeigen nicht lesbar'));
+                      }
+                      if (!snap.hasData) {
+                        return const Center(
+                            child: CircularProgressIndicator());
+                      }
+                      final docs = snap.data!.docs;
+                      if (docs.isEmpty) {
+                        return Text(t('لا إعلانات مخفية',
+                            'Keine versteckten Anzeigen'));
+                      }
+                      return Column(children: [
+                        for (final doc in docs)
+                          Builder(builder: (ctx) {
+                            final l = _listingFromDoc(doc);
+                            return Card(
+                                child: ListTile(
+                              leading: const Icon(Icons.visibility_off),
+                              title: Text(l.titleAr),
+                              subtitle: Text(
+                                  '${l.seller} • ${t('بلاغات', 'Meldungen')}: ${l.reportCount}'),
+                              trailing: PopupMenuButton<String>(
+                                  onSelected: (v) {
+                                    if (v == 'open') _detail(ctx, l);
+                                    if (v == 'show') {
+                                      _adminSetListingStatus(
+                                          ctx, l.id, 'active');
+                                    }
+                                    if (v == 'delete') {
+                                      _adminDeleteListing(ctx, l);
+                                    }
+                                  },
+                                  itemBuilder: (_) => [
+                                        PopupMenuItem(
+                                            value: 'open',
+                                            child: Text(t('فتح الإعلان',
+                                                'Anzeige öffnen'))),
+                                        PopupMenuItem(
+                                            value: 'show',
+                                            child: Text(t('إظهار من جديد',
+                                                'Wieder anzeigen'))),
+                                        PopupMenuItem(
+                                            value: 'delete',
+                                            child: Text(t('حذف نهائي',
+                                                'Endgültig löschen'))),
+                                      ]),
+                              onTap: () => _detail(ctx, l),
+                            ));
+                          }),
+                      ]);
+                    }),
+              ]),
+            ))));
+  }
+
   Future<void> _markSold(BuildContext context, Listing l) async {
     try {
       if (!l.demo && l.ownerId == uid) {
@@ -2136,7 +2531,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
   Future<void> _deleteListing(BuildContext context, Listing l) async {
     try {
-      if (!l.demo && l.ownerId == uid) {
+      if (!l.demo && (l.ownerId == uid || isFounder)) {
         await FirebaseFirestore.instance
             .collection('listings')
             .doc(l.id)
@@ -2664,6 +3059,14 @@ class _PublishFormState extends State<_PublishForm> {
                         content: Text(t(
                             'تحقق من العنوان والمدينة والسعر (0 إلى 10 ملايين)',
                             'Titel, Stadt und Preis prüfen (0 bis 10 Mio.)'))));
+                    return;
+                  }
+                  if (containsBannedWord(title.text) ||
+                      containsBannedWord(desc.text)) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(t(
+                            'الإعلان يحتوي كلمات ممنوعة، عدّل العنوان أو الوصف',
+                            'Anzeige enthält verbotene Wörter, Titel/Beschreibung ändern'))));
                     return;
                   }
                   setState(() => busy = true);
