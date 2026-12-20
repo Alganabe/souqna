@@ -11,8 +11,10 @@ import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-// Facebook login: fill after creating Meta app (see report). Empty = button
-// shows setup message instead of crashing.
+// Facebook login code is kept, but the button stays hidden until the
+// Firebase Facebook provider (App Secret) + Meta client token are configured,
+// so group-launch users never hit a broken button. Flip to true when ready.
+const facebookLoginEnabled = false;
 const facebookAppId = '1845157333406592';
 // Google web/server client ID from Firebase console (Authentication > Google
 // > Web SDK configuration). Empty = initialize without it; Android then
@@ -1694,9 +1696,11 @@ class _AuthPageState extends State<_AuthPage> {
                 const SizedBox(height: 14),
                 SizedBox(width: double.infinity,
                   child: social('Google', Icons.g_mobiledata, widget.onGoogle)),
-                const SizedBox(height: 10),
-                SizedBox(width: double.infinity,
-                  child: social('Facebook', Icons.facebook, widget.onFacebook)),
+                if (facebookLoginEnabled) ...[
+                  const SizedBox(height: 10),
+                  SizedBox(width: double.infinity,
+                    child: social('Facebook', Icons.facebook, widget.onFacebook)),
+                ],
                 const SizedBox(height: 16),
                 TextButton(
                   onPressed: () => setState(() => signup = !signup),
