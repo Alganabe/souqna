@@ -11,7 +11,7 @@ service cloud.firestore {
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function validListing(d) {
       return d.keys().hasOnly(['ownerId','title','description','price','city',
-              'category','condition','negotiable','status','createdAt','updatedAt'])
+              'category','condition','negotiable','status','createdAt','updatedAt','sellerName'])
         && d.title is string && d.title.size() >= 3 && d.title.size() <= 80
         && d.description is string && d.description.size() <= 2000
         && d.price is number && d.price >= 0 && d.price <= 10000000
@@ -20,7 +20,8 @@ service cloud.firestore {
               'realestate','jobs','services','animals','free']
         && d.condition in ['new','used']
         && d.negotiable is bool
-        && d.status in ['active','sold','hidden'];
+        && d.status in ['active','sold','hidden']
+        && d.sellerName is string && d.sellerName.size() <= 80;
     }
 
     // Profiles: owner reads/writes own doc; admin reads all.

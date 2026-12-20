@@ -1,21 +1,41 @@
-import 'dart:convert';
-import 'dart:math';
+import 'dart:async';
 
-import 'package:crypto/crypto.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
-import 'package:shared_preferences/shared_preferences.dart';
+import 'package:google_sign_in/google_sign_in.dart';
 
-void main() => runApp(const SouqnaApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  var ready = false;
+  try {
+    await Firebase.initializeApp(
+      options: const FirebaseOptions(
+        apiKey: 'AIzaSyBPOvKkW9BXIPfDb1vaZbuOJ4KXs_F98Yk',
+        authDomain: 'souqna-c55d2.firebaseapp.com',
+        projectId: 'souqna-c55d2',
+        storageBucket: 'souqna-c55d2.firebasestorage.app',
+        messagingSenderId: '122988780723',
+        appId: '1:122988780723:android:cd3fbcb6fdde52486864c6',
+      ),
+    );
+    ready = true;
+  } catch (_) {
+    ready = false; // offline/demo fallback, app still opens
+  }
+  runApp(SouqnaApp(firebaseReady: ready));
+}
 
 class Listing {
   Listing({required this.id, required this.titleAr, required this.titleDe,
     required this.price, required this.city, required this.category,
     required this.condition, required this.seller, required this.descAr,
     required this.descDe, required this.icon, required this.color,
-    this.negotiable = true, this.mine = false});
-  final int id; final String titleAr, titleDe, city, category, condition;
-  final String seller, descAr, descDe; final int price;
-  final IconData icon; final Color color; final bool negotiable, mine;
+    this.negotiable = true, this.ownerId = '', this.demo = false});
+  final String id; final String titleAr, titleDe, city, category, condition;
+  final String seller, descAr, descDe, ownerId; final int price;
+  final IconData icon; final Color color; final bool negotiable, demo;
 }
 
 class Cat { const Cat(this.key, this.ar, this.de, this.icon, this.color);
@@ -34,7 +54,8 @@ const cats = <Cat>[
 ];
 
 class SouqnaApp extends StatefulWidget {
-  const SouqnaApp({super.key});
+  const SouqnaApp({super.key, this.firebaseReady = false});
+  final bool firebaseReady;
   @override State<SouqnaApp> createState() => _SouqnaAppState();
 }
 
@@ -43,143 +64,341 @@ class _SouqnaAppState extends State<SouqnaApp> {
   int tab = 0;
   String query = '';
   String? catFilter;
-  final favs = <int>{};
+  final favs = <String>{};
   final blocked = <String>{};
-  final chats = <String, List<String>>{
-    'أبو علي': ['مرحباً، هل ما زال متوفراً؟','نعم، متوفر.'],
-    'Sara M.': ['Ist der Preis verhandelbar?'],
-  };
-  late final listings = <Listing>[
-    Listing(id:1,titleAr:'آيفون 13 بحالة ممتازة',titleDe:'iPhone 13, sehr guter Zustand',price:320,city:'Düsseldorf',category:'electronics',condition:'used',seller:'أبو علي',descAr:'بطارية 89٪، مع العلبة والشاحن، بدون خدوش.',descDe:'Akku 89 %, mit Box und Ladegerät, ohne Kratzer.',icon:Icons.phone_iphone,color:Colors.purple),
-    Listing(id:2,titleAr:'كنبة ثلاثية رمادية',titleDe:'Graues 3-Sitzer-Sofa',price:150,city:'Köln',category:'furniture',condition:'used',seller:'Sara M.',descAr:'مريحة ونظيفة، الاستلام من المنزل.',descDe:'Bequem und sauber, Abholung.',icon:Icons.weekend,color:Colors.brown),
-    Listing(id:3,titleAr:'فولكس فاغن غولف 2018',titleDe:'VW Golf 2018',price:8900,city:'Essen',category:'cars',condition:'used',seller:'Auto Haus',descAr:'عداد 120 ألف، فحص جديد، أوتوماتيك.',descDe:'120.000 km, TÜV neu, Automatik.',icon:Icons.directions_car,color:Colors.blue),
-    Listing(id:4,titleAr:'دراجة هوائية جديدة',titleDe:'Neues Fahrrad',price:210,city:'Dortmund',category:'electronics',condition:'new',seller:'Karim',descAr:'لم تُستخدم، مقاس 28، فرامل قرصية.',descDe:'Ungenutzt, 28 Zoll, Scheibenbremsen.',icon:Icons.directions_bike,color:Colors.green),
-    Listing(id:5,titleAr:'شقة غرفتين للإيجار',titleDe:'2-Zimmer-Wohnung zu vermieten',price:750,city:'Düsseldorf',category:'realestate',condition:'used',seller:'Immobilien Plus',descAr:'قريبة من المحطة، طابق ثانٍ، شرفة.',descDe:'Bahnhofsnähe, 2. OG, Balkon.',icon:Icons.apartment,color:Colors.teal),
-    Listing(id:6,titleAr:'جاكيت شتوي مقاس L',titleDe:'Winterjacke Größe L',price:35,city:'Bonn',category:'clothes',condition:'used',seller:'Lena',descAr:'دافئ جداً، لبس مرتين فقط.',descDe:'Sehr warm, nur zweimal getragen.',icon:Icons.checkroom,color:Colors.pink),
-    Listing(id:7,titleAr:'طاولة طعام مجاناً',titleDe:'Esstisch zu verschenken',price:0,city:'Wuppertal',category:'free',condition:'used',seller:'Omar',descAr:'للاستلام اليوم، تحتاج سيارة نقل.',descDe:'Heute abholen, Transport nötig.',icon:Icons.table_restaurant,color:Colors.red,negotiable:false),
-    Listing(id:8,titleAr:'قطط صغيرة للتبني',titleDe:'Kätzchen abzugeben',price:50,city:'Mönchengladbach',category:'animals',condition:'new',seller:'Tierfreunde',descAr:'عمرها 10 أسابيع، مطعّمة.',descDe:'10 Wochen alt, geimpft.',icon:Icons.pets,color:Colors.green),
-    Listing(id:9,titleAr:'خدمة نقل أثاث',titleDe:'Möbeltransport-Service',price:60,city:'Düsseldorf',category:'services',condition:'new',seller:'نقل سريع',descAr:'نقل داخل المدينة مع مساعدين.',descDe:'Transport in der Stadt mit Helfern.',icon:Icons.local_shipping,color:Colors.orange),
-    Listing(id:10,titleAr:'مطلوب عامل مستودع',titleDe:'Lagerarbeiter gesucht',price:2200,city:'Duisburg',category:'jobs',condition:'new',seller:'Logistik GmbH',descAr:'دوام كامل، راتب شهري، بداية فورية.',descDe:'Vollzeit, Monatsgehalt, sofortiger Start.',icon:Icons.warehouse,color:Colors.indigo,negotiable:false),
+  final localListings = <Listing>[];
+  List<Listing> remoteListings = [];
+  bool remoteLoaded = false;
+  bool remoteError = false;
+  List<QueryDocumentSnapshot<Map<String, dynamic>>> chatDocs = [];
+  User? fbUser;
+  StreamSubscription<User?>? _authSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _listingsSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _favSub;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _chatsSub;
+  final demoListings = <Listing>[
+    Listing(id:'demo1',demo:true,titleAr:'آيفون 13 بحالة ممتازة',titleDe:'iPhone 13, sehr guter Zustand',price:320,city:'Düsseldorf',category:'electronics',condition:'used',seller:'أبو علي',descAr:'بطارية 89٪، مع العلبة والشاحن، بدون خدوش.',descDe:'Akku 89 %, mit Box und Ladegerät, ohne Kratzer.',icon:Icons.phone_iphone,color:Colors.purple),
+    Listing(id:'demo2',demo:true,titleAr:'كنبة ثلاثية رمادية',titleDe:'Graues 3-Sitzer-Sofa',price:150,city:'Köln',category:'furniture',condition:'used',seller:'Sara M.',descAr:'مريحة ونظيفة، الاستلام من المنزل.',descDe:'Bequem und sauber, Abholung.',icon:Icons.weekend,color:Colors.brown),
+    Listing(id:'demo3',demo:true,titleAr:'فولكس فاغن غولف 2018',titleDe:'VW Golf 2018',price:8900,city:'Essen',category:'cars',condition:'used',seller:'Auto Haus',descAr:'عداد 120 ألف، فحص جديد، أوتوماتيك.',descDe:'120.000 km, TÜV neu, Automatik.',icon:Icons.directions_car,color:Colors.blue),
+    Listing(id:'demo4',demo:true,titleAr:'دراجة هوائية جديدة',titleDe:'Neues Fahrrad',price:210,city:'Dortmund',category:'electronics',condition:'new',seller:'Karim',descAr:'لم تُستخدم، مقاس 28، فرامل قرصية.',descDe:'Ungenutzt, 28 Zoll, Scheibenbremsen.',icon:Icons.directions_bike,color:Colors.green),
+    Listing(id:'demo5',demo:true,titleAr:'شقة غرفتين للإيجار',titleDe:'2-Zimmer-Wohnung zu vermieten',price:750,city:'Düsseldorf',category:'realestate',condition:'used',seller:'Immobilien Plus',descAr:'قريبة من المحطة، طابق ثانٍ، شرفة.',descDe:'Bahnhofsnähe, 2. OG, Balkon.',icon:Icons.apartment,color:Colors.teal),
+    Listing(id:'demo6',demo:true,titleAr:'جاكيت شتوي مقاس L',titleDe:'Winterjacke Größe L',price:35,city:'Bonn',category:'clothes',condition:'used',seller:'Lena',descAr:'دافئ جداً، لبس مرتين فقط.',descDe:'Sehr warm, nur zweimal getragen.',icon:Icons.checkroom,color:Colors.pink),
+    Listing(id:'demo7',demo:true,titleAr:'طاولة طعام مجاناً',titleDe:'Esstisch zu verschenken',price:0,city:'Wuppertal',category:'free',condition:'used',seller:'Omar',descAr:'للاستلام اليوم، تحتاج سيارة نقل.',descDe:'Heute abholen, Transport nötig.',icon:Icons.table_restaurant,color:Colors.red,negotiable:false),
+    Listing(id:'demo8',demo:true,titleAr:'قطط صغيرة للتبني',titleDe:'Kätzchen abzugeben',price:50,city:'Mönchengladbach',category:'animals',condition:'new',seller:'Tierfreunde',descAr:'عمرها 10 أسابيع، مطعّمة.',descDe:'10 Wochen alt, geimpft.',icon:Icons.pets,color:Colors.green),
+    Listing(id:'demo9',demo:true,titleAr:'خدمة نقل أثاث',titleDe:'Möbeltransport-Service',price:60,city:'Düsseldorf',category:'services',condition:'new',seller:'نقل سريع',descAr:'نقل داخل المدينة مع مساعدين.',descDe:'Transport in der Stadt mit Helfern.',icon:Icons.local_shipping,color:Colors.orange),
+    Listing(id:'demo10',demo:true,titleAr:'مطلوب عامل مستودع',titleDe:'Lagerarbeiter gesucht',price:2200,city:'Duisburg',category:'jobs',condition:'new',seller:'Logistik GmbH',descAr:'دوام كامل، راتب شهري، بداية فورية.',descDe:'Vollzeit, Monatsgehalt, sofortiger Start.',icon:Icons.warehouse,color:Colors.indigo,negotiable:false),
   ];
 
   String? userName, userEmail, userCity;
-  bool session = false;
-  bool get loggedIn => session && userEmail != null;
+  bool get loggedIn => widget.firebaseReady && fbUser != null;
+  String get uid => fbUser?.uid ?? '';
+  List<Listing> get listings => [
+        ...localListings,
+        ...(remoteLoaded && remoteListings.isNotEmpty
+            ? remoteListings
+            : demoListings),
+      ];
+  bool get showingDemo => !(remoteLoaded && remoteListings.isNotEmpty);
+  bool _isMine(Listing l) => loggedIn && l.ownerId == uid;
 
   @override
   void initState() {
     super.initState();
-    _loadAccount();
+    if (widget.firebaseReady) _listenFirebase();
   }
 
-  Future<void> _loadAccount() async {
-    final prefs = await SharedPreferences.getInstance();
-    if (!mounted) return;
-    setState(() {
-      userName = prefs.getString('souqna_name');
-      userEmail = prefs.getString('souqna_email');
-      userCity = prefs.getString('souqna_city');
-      session = prefs.getBool('souqna_session') ?? false;
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    _listingsSub?.cancel();
+    _favSub?.cancel();
+    _chatsSub?.cancel();
+    super.dispose();
+  }
+
+  void _listenFirebase() {
+    _listingsSub = FirebaseFirestore.instance
+        .collection('listings')
+        .where('status', isEqualTo: 'active')
+        .limit(100)
+        .snapshots()
+        .listen((snap) {
+      final items = snap.docs.map(_listingFromDoc).toList();
+      if (!mounted) return;
+      setState(() {
+        remoteListings = items;
+        remoteLoaded = true;
+        remoteError = false;
+      });
+    }, onError: (_) {
+      if (mounted) {
+        setState(() {
+          remoteLoaded = true;
+          remoteError = true;
+        });
+      }
+    });
+    _authSub = FirebaseAuth.instance.authStateChanges().listen((user) {
+      if (!mounted) return;
+      setState(() {
+        fbUser = user;
+        userEmail = user?.email;
+        if (user == null) {
+          userName = userCity = null;
+          favs.clear();
+          chatDocs = [];
+        }
+      });
+      _favSub?.cancel();
+      _chatsSub?.cancel();
+      if (user != null) {
+        _loadProfile(user);
+        _favSub = FirebaseFirestore.instance
+            .collection('users').doc(user.uid).collection('favorites')
+            .snapshots()
+            .listen((snap) {
+          if (mounted) {
+            setState(() {
+              favs
+                ..clear()
+                ..addAll(snap.docs.map((d) => d.id));
+            });
+          }
+        }, onError: (_) {});
+        _chatsSub = FirebaseFirestore.instance
+            .collection('chats')
+            .where('participants', arrayContains: user.uid)
+            .snapshots()
+            .listen((snap) {
+          if (mounted) setState(() => chatDocs = snap.docs);
+        }, onError: (_) {});
+      }
     });
   }
 
-  // Local-trial password storage only: salted, iterated SHA-256.
-  // Real accounts must use Firebase Auth; never store passwords server-side.
-  String _legacyHash(String v) {
-    var h = 5381;
-    for (final c in v.codeUnits) { h = ((h << 5) + h + c) & 0x7fffffff; }
-    return h.toString();
+  Listing _listingFromDoc(
+      QueryDocumentSnapshot<Map<String, dynamic>> doc) {
+    final d = doc.data();
+    final catKey = (d['category'] as String?) ?? 'electronics';
+    final cat = cats.firstWhere((c) => c.key == catKey,
+        orElse: () => cats[1]);
+    final title = (d['title'] as String?) ?? '';
+    final desc = (d['description'] as String?) ?? '';
+    return Listing(
+      id: doc.id,
+      titleAr: title,
+      titleDe: title,
+      price: (d['price'] as num?)?.round() ?? 0,
+      city: (d['city'] as String?) ?? '',
+      category: catKey,
+      condition: (d['condition'] as String?) ?? 'used',
+      seller: (d['sellerName'] as String?) ?? 'Souqna',
+      descAr: desc,
+      descDe: desc,
+      icon: cat.icon,
+      color: cat.color,
+      negotiable: (d['negotiable'] as bool?) ?? true,
+      ownerId: (d['ownerId'] as String?) ?? '',
+    );
   }
 
-  String _newSalt() {
-    final r = Random.secure();
-    return base64UrlEncode(List<int>.generate(16, (_) => r.nextInt(256)));
-  }
-
-  String _hash(String password, String salt) {
-    var digest = sha256.convert(utf8.encode('$salt:$password'));
-    for (var i = 0; i < 10000; i++) {
-      digest = sha256.convert([...digest.bytes, ...utf8.encode(salt)]);
+  Future<void> _loadProfile(User user) async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('users').doc(user.uid).get();
+      if (!mounted) return;
+      final d = doc.data();
+      setState(() {
+        userName = (d?['name'] as String?) ?? user.displayName;
+        userCity = d?['city'] as String?;
+        userEmail = user.email;
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          userName = user.displayName;
+          userEmail = user.email;
+        });
+      }
     }
-    return digest.toString();
   }
 
-  bool _constantTimeEquals(String a, String b) {
-    if (a.length != b.length) return false;
-    var diff = 0;
-    for (var i = 0; i < a.length; i++) {
-      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+  String _authError(FirebaseAuthException e) {
+    switch (e.code) {
+      case 'email-already-in-use':
+        return t('هذا البريد مسجل، سجّل دخولك',
+            'E-Mail bereits registriert, bitte anmelden');
+      case 'invalid-credential':
+      case 'wrong-password':
+      case 'user-not-found':
+        return t('البريد أو كلمة السر غير صحيحة',
+            'E-Mail oder Passwort falsch');
+      case 'weak-password':
+        return t('كلمة السر ضعيفة، 8 أحرف على الأقل',
+            'Passwort zu schwach, mind. 8 Zeichen');
+      case 'network-request-failed':
+        return t('لا اتصال بالإنترنت، حاول لاحقاً',
+            'Keine Internetverbindung, später erneut versuchen');
+      default:
+        return t('صار خطأ، حاول مرة ثانية', 'Fehler, bitte erneut versuchen');
     }
-    return diff == 0;
   }
 
   Future<String?> _auth(String name, String email, String city,
       String password, bool signup) async {
-    final prefs = await SharedPreferences.getInstance();
-    final savedEmail = prefs.getString('souqna_email');
-    if (signup) {
-      if (savedEmail != null && savedEmail == email) {
-        return t('هذا البريد مسجل، سجّل دخولك', 'E-Mail bereits registriert, bitte anmelden');
-      }
-      await prefs.setString('souqna_name', name);
-      await prefs.setString('souqna_email', email);
-      await prefs.setString('souqna_city', city);
-      final salt = _newSalt();
-      await prefs.setString('souqna_salt', salt);
-      await prefs.setString('souqna_pass', _hash(password, salt));
-    } else {
-      if (savedEmail == null) {
-        return t('لا حساب بعد، أنشئ حساباً أولاً', 'Noch kein Konto, bitte zuerst registrieren');
-      }
-      final stored = prefs.getString('souqna_pass') ?? '';
-      final salt = prefs.getString('souqna_salt');
-      final ok = salt != null
-          ? _constantTimeEquals(stored, _hash(password, salt))
-          : _constantTimeEquals(stored, _legacyHash(password));
-      if (savedEmail != email || !ok) {
-        return t('البريد أو كلمة السر غير صحيحة', 'E-Mail oder Passwort falsch');
-      }
-      if (salt == null) {
-        // Upgrade legacy weak hash on first successful login.
-        final newSalt = _newSalt();
-        await prefs.setString('souqna_salt', newSalt);
-        await prefs.setString('souqna_pass', _hash(password, newSalt));
-      }
+    if (!widget.firebaseReady) {
+      return t('الخدمة غير متصلة حالياً، تحقق من الإنترنت',
+          'Dienst nicht verbunden, Internet prüfen');
     }
-    await prefs.setBool('souqna_session', true);
-    if (!mounted) return null;
-    setState(() {
-      userName = prefs.getString('souqna_name');
-      userEmail = prefs.getString('souqna_email');
-      userCity = prefs.getString('souqna_city');
-      session = true;
-    });
-    return null;
+    try {
+      if (signup) {
+        final cred = await FirebaseAuth.instance
+            .createUserWithEmailAndPassword(email: email, password: password);
+        await cred.user?.updateDisplayName(name);
+        await FirebaseFirestore.instance
+            .collection('users').doc(cred.user!.uid).set({
+          'name': name,
+          'email': email,
+          'city': city,
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+        if (mounted) {
+          setState(() {
+            userName = name;
+            userCity = city;
+            userEmail = email;
+          });
+        }
+      } else {
+        await FirebaseAuth.instance
+            .signInWithEmailAndPassword(email: email, password: password);
+      }
+      return null;
+    } on FirebaseAuthException catch (e) {
+      return _authError(e);
+    } catch (_) {
+      return t('صار خطأ، تحقق من الإنترنت وحاول ثانية',
+          'Fehler, Internet prüfen und erneut versuchen');
+    }
+  }
+
+  Future<String?> _googleAuth() async {
+    if (!widget.firebaseReady) {
+      return t('الخدمة غير متصلة حالياً', 'Dienst nicht verbunden');
+    }
+    try {
+      final account = await GoogleSignIn().signIn();
+      if (account == null) return null; // user cancelled
+      final auth = await account.authentication;
+      final cred = GoogleAuthProvider.credential(
+          accessToken: auth.accessToken, idToken: auth.idToken);
+      final result =
+          await FirebaseAuth.instance.signInWithCredential(cred);
+      final user = result.user!;
+      final ref =
+          FirebaseFirestore.instance.collection('users').doc(user.uid);
+      final doc = await ref.get();
+      if (!doc.exists) {
+        await ref.set({
+          'name': user.displayName ?? 'Souqna',
+          'email': user.email ?? '',
+          'city': '',
+          'createdAt': FieldValue.serverTimestamp(),
+        });
+      }
+      return null;
+    } catch (_) {
+      return t('دخول Google لم يكتمل، جرّب البريد وكلمة السر',
+          'Google-Anmeldung nicht abgeschlossen, E-Mail nutzen');
+    }
   }
 
   Future<void> _logout() async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('souqna_session', false);
-    if (mounted) setState(() => session = false);
+    try {
+      await GoogleSignIn().signOut();
+    } catch (_) {}
+    await FirebaseAuth.instance.signOut();
   }
 
-  Future<void> _deleteAccount() async {
-    final prefs = await SharedPreferences.getInstance();
-    for (final k in ['souqna_name','souqna_email','souqna_city','souqna_pass','souqna_salt','souqna_session']) {
-      await prefs.remove(k);
+  Future<void> _deleteAccount(BuildContext context) async {
+    final user = fbUser;
+    if (user == null) return;
+    try {
+      await FirebaseFirestore.instance
+          .collection('users').doc(user.uid).delete();
+      await user.delete();
+    } on FirebaseAuthException catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(e.code == 'requires-recent-login'
+                ? t('سجّل خروج ودخول من جديد ثم احذف الحساب',
+                    'Erneut anmelden und dann Konto löschen')
+                : _authError(e))));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(t('تعذر حذف الحساب الآن',
+                'Konto kann jetzt nicht gelöscht werden'))));
+      }
     }
-    if (mounted) {
-      setState(() {
-        userName = userEmail = userCity = null;
-        session = false;
-        listings.removeWhere((l) => l.mine);
+  }
+
+  Future<void> _toggleFav(Listing l) async {
+    final add = !favs.contains(l.id);
+    setState(() => add ? favs.add(l.id) : favs.remove(l.id));
+    if (!loggedIn || l.demo) return;
+    try {
+      final ref = FirebaseFirestore.instance
+          .collection('users').doc(uid)
+          .collection('favorites').doc(l.id);
+      if (add) {
+        await ref.set({'createdAt': FieldValue.serverTimestamp()});
+      } else {
+        await ref.delete();
+      }
+    } catch (_) {
+      // keep local state; will resync from Firestore stream
+    }
+  }
+
+  Future<String?> _publishListing(Listing draft) async {
+    if (!loggedIn) {
+      return t('سجّل دخولك أولاً', 'Bitte zuerst anmelden');
+    }
+    try {
+      await FirebaseFirestore.instance.collection('listings').add({
+        'ownerId': uid,
+        'sellerName': userName ?? 'Souqna',
+        'title': draft.titleAr,
+        'description': draft.descAr,
+        'price': draft.price,
+        'city': draft.city,
+        'category': draft.category,
+        'condition': draft.condition,
+        'negotiable': draft.negotiable,
+        'status': 'active',
+        'createdAt': FieldValue.serverTimestamp(),
+        'updatedAt': FieldValue.serverTimestamp(),
       });
+      if (mounted) setState(() => tab = 0);
+      return null;
+    } catch (_) {
+      // Offline / rules not published yet: keep a clear local fallback.
+      if (mounted) {
+        setState(() {
+          localListings.insert(0, draft);
+          tab = 0;
+        });
+      }
+      return t('تعذر النشر على الخادم، حُفظ إعلانك محلياً على هاتفك',
+          'Server nicht erreichbar, Anzeige lokal gespeichert');
     }
   }
 
   void _openAuth(BuildContext context, {bool signup = false}) {
     Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
-      _AuthPage(ar: ar, t: t, signup: signup, onAuth: _auth)));
+      _AuthPage(ar: ar, t: t, signup: signup, onAuth: _auth, onGoogle: _googleAuth)));
   }
 
   Widget _loginGate(BuildContext context, String whatAr, String whatDe) {
@@ -264,6 +483,17 @@ class _SouqnaAppState extends State<SouqnaApp> {
           filled: true),
         onChanged: (v) => setState(() => query = v),
       ),
+      if (showingDemo) ...[
+        const SizedBox(height: 10),
+        Container(padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(color: Colors.blue.withValues(alpha:.12),
+            borderRadius: BorderRadius.circular(12)),
+          child: Text(remoteError
+            ? t('لا اتصال بالخادم حالياً — هذه إعلانات تجريبية للعرض',
+                'Server nicht erreichbar – Demo-Anzeigen')
+            : t('إعلانات تجريبية للعرض — انشر أول إعلان حقيقي من زر «انشر»',
+                'Demo-Anzeigen – erste echte Anzeige über „Anzeige“ erstellen'))),
+      ],
       const SizedBox(height: 14),
       SizedBox(height: 96, child: ListView(scrollDirection: Axis.horizontal,
         children: [
@@ -327,8 +557,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
             IconButton(
               icon: Icon(favs.contains(l.id) ? Icons.favorite : Icons.favorite_border,
                 color: Colors.red),
-              onPressed: () => setState(() =>
-                favs.contains(l.id) ? favs.remove(l.id) : favs.add(l.id))),
+              onPressed: () => _toggleFav(l)),
           ]))));
   }
 
@@ -339,7 +568,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
           appBar: AppBar(title: Text(catName(l.category)), actions: [
             IconButton(icon: const Icon(Icons.flag_outlined),
               tooltip: t('إبلاغ','Melden'),
-              onPressed: () => _report(ctx)),
+              onPressed: () => _report(ctx, l)),
           ]),
           body: ListView(padding: const EdgeInsets.all(16), children: [
             _thumb(l, 240),
@@ -405,31 +634,63 @@ class _SouqnaAppState extends State<SouqnaApp> {
                     ]));
                   return;
                 }
+                if (l.demo) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                    content: Text(t('هذا إعلان تجريبي، لا بائع حقيقي له',
+                        'Demo-Anzeige, kein echter Verkäufer'))));
+                  return;
+                }
+                if (_isMine(l)) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                    content: Text(t('هذا إعلانك أنت',
+                        'Das ist deine eigene Anzeige'))));
+                  return;
+                }
                 Navigator.of(ctx).pop();
-                setState(() { chats.putIfAbsent(l.seller, () => []); tab = 3; });
-                _openChat(context, l.seller);
+                _openChatForListing(context, l);
               }),
             const SizedBox(height: 10),
             OutlinedButton.icon(
               icon: Icon(favs.contains(l.id) ? Icons.favorite : Icons.favorite_border),
               label: Text(t('المفضلة','Merkliste')),
-              onPressed: () => setState(() =>
-                favs.contains(l.id) ? favs.remove(l.id) : favs.add(l.id))),
+              onPressed: () => _toggleFav(l)),
           ]),
         ))));
   }
 
-  void _report(BuildContext ctx) {
+  void _report(BuildContext ctx, Listing l) {
     showDialog<void>(context: ctx, builder: (d) => AlertDialog(
       title: Text(t('إبلاغ عن الإعلان','Anzeige melden')),
-      content: Text(t('سيتم إرسال بلاغك للمراجعة (تجريبي).',
-                      'Ihre Meldung wird geprüft (Test).')),
+      content: Text(loggedIn && !l.demo
+        ? t('سيصل بلاغك للإدارة للمراجعة.',
+            'Ihre Meldung geht an die Verwaltung.')
+        : t('سجّل دخولك لإرسال بلاغ حقيقي.',
+            'Zum Melden bitte anmelden.')),
       actions: [
         TextButton(onPressed: () => Navigator.pop(d), child: Text(t('إلغاء','Abbrechen'))),
-        FilledButton(onPressed: () { Navigator.pop(d);
-          ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
-            content: Text(t('تم إرسال البلاغ','Meldung gesendet')))); },
-          child: Text(t('إبلاغ','Melden'))),
+        FilledButton(onPressed: () async {
+          Navigator.pop(d);
+          if (!loggedIn || l.demo) return;
+          try {
+            await FirebaseFirestore.instance.collection('reports').add({
+              'reporterId': uid,
+              'listingId': l.id,
+              'ownerId': l.ownerId,
+              'reason': 'user report',
+              'createdAt': FieldValue.serverTimestamp(),
+            });
+            if (ctx.mounted) {
+              ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                content: Text(t('تم إرسال البلاغ','Meldung gesendet'))));
+            }
+          } catch (_) {
+            if (ctx.mounted) {
+              ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                content: Text(t('تعذر إرسال البلاغ الآن',
+                    'Meldung konnte nicht gesendet werden'))));
+            }
+          }
+        }, child: Text(t('إبلاغ','Melden'))),
       ]));
   }
 
@@ -462,8 +723,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
     }
     return _PublishForm(
       ar: ar, t: t, sellerName: userName ?? t('أنا', 'Ich'),
-      onAdd: (l) => setState(() { listings.insert(0, l); tab = 0; }),
-      nextId: () => listings.length + 100);
+      onAdd: _publishListing);
   }
 
   Widget _chats(BuildContext context) {
@@ -471,62 +731,66 @@ class _SouqnaAppState extends State<SouqnaApp> {
       return _loginGate(context, 'تحتاج حساباً لمراسلة البائعين.',
         'Zum Schreiben brauchst du ein Konto.');
     }
+    if (chatDocs.isEmpty) {
+      return Center(child: Padding(padding: const EdgeInsets.all(28),
+        child: Text(t('لا محادثات بعد — راسل بائعاً من إعلانه',
+                      'Noch keine Chats – Verkäufer über seine Anzeige anschreiben'),
+          textAlign: TextAlign.center, style: const TextStyle(fontSize: 16))));
+    }
     return ListView(children: [
-      for (final e in chats.entries)
-        ListTile(
-          leading: CircleAvatar(child: Text(e.key.characters.first)),
-          title: Text(e.key),
-          subtitle: Text(e.value.isEmpty ? t('ابدأ المحادثة','Chat starten') : e.value.last,
-            maxLines: 1, overflow: TextOverflow.ellipsis),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => _openChat(context, e.key)),
+      for (final doc in chatDocs)
+        Builder(builder: (context) {
+          final d = doc.data();
+          final other = d['sellerId'] == uid
+              ? (d['buyerName'] as String? ?? 'Souqna')
+              : (d['sellerName'] as String? ?? 'Souqna');
+          return ListTile(
+            leading: CircleAvatar(
+                child: Text(other.isEmpty ? '?' : other.characters.first)),
+            title: Text(other),
+            subtitle: Text(
+              (d['lastMessage'] as String?) ??
+                  (d['listingTitle'] as String?) ??
+                  t('ابدأ المحادثة', 'Chat starten'),
+              maxLines: 1, overflow: TextOverflow.ellipsis),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => _openChatPage(context, doc.id, other));
+        }),
     ]);
   }
 
-  void _openChat(BuildContext context, String seller) {
-    final ctrl = TextEditingController();
+  Future<void> _openChatForListing(BuildContext context, Listing l) async {
+    final chatId = '${uid}_${l.ownerId}_${l.id}';
+    try {
+      await FirebaseFirestore.instance.collection('chats').doc(chatId).set({
+        'participants': [uid, l.ownerId],
+        'sellerId': l.ownerId,
+        'buyerId': uid,
+        'sellerName': l.seller,
+        'buyerName': userName ?? 'Souqna',
+        'listingId': l.id,
+        'listingTitle': l.titleAr,
+        'updatedAt': FieldValue.serverTimestamp(),
+      }, SetOptions(merge: true));
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(t('تعذر فتح المحادثة، تحقق من الاتصال',
+                'Chat konnte nicht geöffnet werden'))));
+      }
+      return;
+    }
+    if (context.mounted) _openChatPage(context, chatId, l.seller);
+  }
+
+  void _openChatPage(BuildContext context, String chatId, String title) {
     Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
       Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
-        child: StatefulBuilder(builder: (ctx, setLocal) => Scaffold(
-          appBar: AppBar(title: Text(seller)),
-          body: Column(children: [
-            Container(width: double.infinity, padding: const EdgeInsets.all(10),
-              color: Colors.amber.withValues(alpha:.18),
-              child: Text(t('محادثة تجريبية محلية — لا تصل لبائع حقيقي بعد.',
-                            'Lokaler Test-Chat – noch kein echter Verkäufer.'))),
-            Expanded(child: ListView(padding: const EdgeInsets.all(12), children: [
-              for (var i = 0; i < (chats[seller]?.length ?? 0); i++)
-                Align(
-                  alignment: i.isEven ? AlignmentDirectional.centerEnd
-                                      : AlignmentDirectional.centerStart,
-                  child: Container(
-                    margin: const EdgeInsets.only(bottom: 8),
-                    padding: const EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: i.isEven ? const Color(0xFF0E7A4F).withValues(alpha:.15)
-                                      : Colors.grey.withValues(alpha:.15),
-                      borderRadius: BorderRadius.circular(16)),
-                    child: Text(chats[seller]![i]))),
-            ])),
-            Padding(padding: const EdgeInsets.all(10), child: Row(children: [
-              Expanded(child: TextField(controller: ctrl, maxLength: 1000,
-                decoration: InputDecoration(
-                  hintText: t('اكتب رسالة…','Nachricht schreiben…'),
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(24))))),
-              const SizedBox(width: 8),
-              FilledButton(onPressed: () {
-                if (ctrl.text.trim().isEmpty) return;
-                setState(() => chats[seller]!.add(ctrl.text.trim()));
-                ctrl.clear(); setLocal(() {});
-              }, child: Text(t('إرسال','Senden'))),
-            ])),
-          ]),
-        )))));
+        child: _ChatPage(chatId: chatId, title: title, myUid: uid, t: t))));
   }
 
   Widget _profile(BuildContext context) {
-    final mine = listings.where((l) => l.mine).toList();
+    final mine = listings.where(_isMine).toList();
     return ListView(padding: const EdgeInsets.all(16), children: [
       Container(
         padding: const EdgeInsets.all(20),
@@ -566,14 +830,14 @@ class _SouqnaAppState extends State<SouqnaApp> {
           onPressed: () => _openAuth(context, signup: true),
           label: Text(t('إنشاء حساب', 'Konto erstellen'))),
         const SizedBox(height: 8),
-        Text(t('الحساب محلي على هاتفك في النسخة التجريبية.',
-               'Konto ist in der Testversion lokal auf deinem Handy.'),
+        Text(t('حسابك حقيقي ومحفوظ على الخادم.',
+               'Dein Konto ist echt und auf dem Server gespeichert.'),
           textAlign: TextAlign.center),
       ] else ...[
         Row(children: [
           _stat('${mine.length}', t('إعلاناتي', 'Anzeigen')),
           _stat('${favs.length}', t('المفضلة', 'Merkliste')),
-          _stat('${chats.length}', t('محادثات', 'Chats')),
+          _stat('${chatDocs.length}', t('محادثات', 'Chats')),
         ]),
         const SizedBox(height: 8),
         ListTile(leading: const Icon(Icons.edit),
@@ -622,17 +886,17 @@ class _SouqnaAppState extends State<SouqnaApp> {
             }
           }),
         ListTile(leading: const Icon(Icons.delete_forever, color: Colors.red),
-          title: Text(t('حذف الحساب المحلي', 'Lokales Konto löschen'),
+          title: Text(t('حذف الحساب', 'Konto löschen'),
             style: const TextStyle(color: Colors.red)),
           onTap: () => showDialog<void>(context: context, builder: (d) => AlertDialog(
             title: Text(t('حذف الحساب؟', 'Konto löschen?')),
-            content: Text(t('سيُحذف حسابك المحلي وإعلاناتك من هذا الهاتف.',
-                            'Lokales Konto und Anzeigen werden gelöscht.')),
+            content: Text(t('سيُحذف حسابك نهائياً من الخادم.',
+                            'Dein Konto wird endgültig vom Server gelöscht.')),
             actions: [
               TextButton(onPressed: () => Navigator.pop(d),
                 child: Text(t('إلغاء', 'Abbrechen'))),
               FilledButton(onPressed: () async {
-                Navigator.pop(d); await _deleteAccount(); },
+                Navigator.pop(d); await _deleteAccount(context); },
                 child: Text(t('حذف', 'Löschen'))),
             ]))),
       ],
@@ -661,8 +925,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
                 style: const TextStyle(fontSize: 38, fontWeight: FontWeight.bold,
                   color: Color(0xFF3B4FD8))))),
             const SizedBox(height: 8),
-            Center(child: Text(t('الصورة تأتي مع النسخة الكاملة',
-                                 'Foto kommt in der Vollversion'))),
+            Center(child: Text(t('رفع الصورة يأتي بعد تفعيل تخزين الصور',
+                                 'Foto-Upload kommt nach Aktivierung des Speichers'))),
             const SizedBox(height: 24),
             TextField(controller: name, decoration: InputDecoration(
               labelText: t('الاسم الكامل', 'Vollständiger Name'),
@@ -683,9 +947,21 @@ class _SouqnaAppState extends State<SouqnaApp> {
             const SizedBox(height: 24),
             FilledButton(onPressed: () async {
               if (name.text.trim().isEmpty) return;
-              final prefs = await SharedPreferences.getInstance();
-              await prefs.setString('souqna_name', name.text.trim());
-              await prefs.setString('souqna_city', city.text.trim());
+              try {
+                await FirebaseFirestore.instance
+                    .collection('users').doc(uid).update({
+                  'name': name.text.trim(),
+                  'city': city.text.trim(),
+                });
+                await fbUser?.updateDisplayName(name.text.trim());
+              } catch (_) {
+                if (ctx.mounted) {
+                  ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                      content: Text(t('تعذر الحفظ، تحقق من الاتصال',
+                          'Speichern fehlgeschlagen'))));
+                }
+                return;
+              }
               if (!mounted) return;
               setState(() {
                 userName = name.text.trim();
@@ -701,12 +977,11 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
 class _PublishForm extends StatefulWidget {
   const _PublishForm({required this.ar, required this.t,
-    required this.onAdd, required this.nextId, required this.sellerName});
+    required this.onAdd, required this.sellerName});
   final bool ar;
   final String sellerName;
   final String Function(String, String) t;
-  final void Function(Listing) onAdd;
-  final int Function() nextId;
+  final Future<String?> Function(Listing) onAdd;
   @override State<_PublishForm> createState() => _PublishFormState();
 }
 
@@ -728,8 +1003,8 @@ class _PublishFormState extends State<_PublishForm> {
         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const SizedBox(height: 14),
       InkWell(onTap: () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(t('اختيار الصور يأتي مع النسخة الكاملة',
-                          'Fotoauswahl kommt in der Vollversion')))),
+          content: Text(t('رفع الصور يأتي بعد تفعيل تخزين الصور على الخادم',
+                          'Foto-Upload kommt nach Aktivierung des Server-Speichers')))),
         child: Container(height: 120,
           decoration: BoxDecoration(color: Colors.grey.withValues(alpha:.12),
             borderRadius: BorderRadius.circular(14),
@@ -766,7 +1041,7 @@ class _PublishFormState extends State<_PublishForm> {
       TextField(controller: desc, maxLength: 2000, maxLines: 4,
         decoration: dec(t('الوصف','Beschreibung'), Icons.description)),
       const SizedBox(height: 18),
-      FilledButton(onPressed: () {
+      FilledButton(onPressed: () async {
         final parsedPrice = int.tryParse(price.text.trim());
         if (title.text.trim().length < 3 || city.text.trim().isEmpty ||
             parsedPrice == null || parsedPrice < 0 || parsedPrice > 10000000) {
@@ -776,14 +1051,17 @@ class _PublishFormState extends State<_PublishForm> {
           return;
         }
         final c = cats.firstWhere((e) => e.key == cat);
-        widget.onAdd(Listing(
-          id: widget.nextId(), titleAr: title.text.trim(), titleDe: title.text.trim(),
+        final msg = await widget.onAdd(Listing(
+          id: 'local${DateTime.now().millisecondsSinceEpoch}',
+          titleAr: title.text.trim(), titleDe: title.text.trim(),
           price: parsedPrice, city: city.text.trim(),
           category: cat, condition: condition, seller: widget.sellerName,
           descAr: desc.text.trim(), descDe: desc.text.trim(),
-          icon: c.icon, color: c.color, negotiable: negotiable, mine: true));
+          icon: c.icon, color: c.color, negotiable: negotiable));
+        if (!context.mounted) return;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-          t('نُشر إعلانك محلياً (تجريبي)','Anzeige lokal veröffentlicht (Test)'))));
+          msg ?? t('نُشر إعلانك، صار يظهر لكل الناس',
+                   'Anzeige veröffentlicht, für alle sichtbar'))));
       }, child: Text(t('نشر الإعلان','Anzeige veröffentlichen'))),
     ]);
   }
@@ -791,11 +1069,12 @@ class _PublishFormState extends State<_PublishForm> {
 
 class _AuthPage extends StatefulWidget {
   const _AuthPage({required this.ar, required this.t,
-    required this.signup, required this.onAuth});
+    required this.signup, required this.onAuth, required this.onGoogle});
   final bool ar;
   final String Function(String, String) t;
   final bool signup;
   final Future<String?> Function(String, String, String, String, bool) onAuth;
+  final Future<String?> Function() onGoogle;
   @override State<_AuthPage> createState() => _AuthPageState();
 }
 
@@ -831,7 +1110,7 @@ class _AuthPageState extends State<_AuthPage> {
     } else {
       Navigator.pop(context);
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-        signup ? t('تم إنشاء حسابك المحلي', 'Lokales Konto erstellt')
+        signup ? t('تم إنشاء حسابك', 'Konto erstellt')
                : t('أهلاً بعودتك', 'Willkommen zurück'))));
     }
   }
@@ -840,9 +1119,22 @@ class _AuthPageState extends State<_AuthPage> {
     style: OutlinedButton.styleFrom(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       padding: const EdgeInsets.symmetric(vertical: 12)),
-    onPressed: () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-      content: Text(t('$label: معاينة، الربط الحقيقي يأتي مع قاعدة البيانات',
-                      '$label: Vorschau, echte Anmeldung kommt mit der Datenbank')))),
+    onPressed: label == 'Google'
+      ? () async {
+          setState(() => busy = true);
+          final err = await widget.onGoogle();
+          if (!mounted) return;
+          setState(() => busy = false);
+          if (err != null) {
+            ScaffoldMessenger.of(context)
+                .showSnackBar(SnackBar(content: Text(err)));
+          } else {
+            Navigator.pop(context);
+          }
+        }
+      : () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('$label: معاينة فقط حالياً',
+                          '$label: derzeit nur Vorschau')))),
     child: Icon(icon));
 
   @override
@@ -950,8 +1242,8 @@ class _AuthPageState extends State<_AuthPage> {
                   child: Text(signup
                     ? t('عندك حساب؟ سجّل دخولك', 'Already have an account? Log in')
                     : t('ما عندك حساب؟ أنشئ حساباً', 'No account? Create one'))),
-                Text(t('حساب محلي تجريبي على هاتفك، ليس حساباً حقيقياً بعد.',
-                       'Lokales Testkonto auf deinem Handy, noch kein echtes Konto.'),
+                Text(t('حساب حقيقي محفوظ على الخادم.',
+                       'Echtes Konto, auf dem Server gespeichert.'),
                   textAlign: TextAlign.center,
                   style: const TextStyle(fontSize: 12, color: Colors.grey)),
               ])),
@@ -959,6 +1251,103 @@ class _AuthPageState extends State<_AuthPage> {
           ])),
         ]),
       ));
+  }
+}
+
+class _ChatPage extends StatefulWidget {
+  const _ChatPage({required this.chatId, required this.title,
+    required this.myUid, required this.t});
+  final String chatId, title, myUid;
+  final String Function(String, String) t;
+  @override State<_ChatPage> createState() => _ChatPageState();
+}
+
+class _ChatPageState extends State<_ChatPage> {
+  final ctrl = TextEditingController();
+  @override void dispose() { ctrl.dispose(); super.dispose(); }
+
+  Future<void> _send() async {
+    final text = ctrl.text.trim();
+    if (text.isEmpty) return;
+    ctrl.clear();
+    final chatRef =
+        FirebaseFirestore.instance.collection('chats').doc(widget.chatId);
+    try {
+      await chatRef.collection('messages').add({
+        'senderId': widget.myUid,
+        'text': text,
+        'createdAt': FieldValue.serverTimestamp(),
+      });
+      await chatRef.update({
+        'lastMessage': text,
+        'updatedAt': FieldValue.serverTimestamp(),
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(widget.t('تعذر إرسال الرسالة',
+                'Nachricht konnte nicht gesendet werden'))));
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = widget.t;
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: Column(children: [
+        Container(width: double.infinity, padding: const EdgeInsets.all(10),
+          color: Colors.amber.withValues(alpha:.18),
+          child: Text(t(
+            'نصيحة أمان: قابل البائع بمكان عام ولا تدفع مقدماً.',
+            'Sicherheit: Öffentlicher Treffpunkt, nie im Voraus zahlen.'))),
+        Expanded(child: StreamBuilder<QuerySnapshot<Map<String, dynamic>>>(
+          stream: FirebaseFirestore.instance
+              .collection('chats').doc(widget.chatId)
+              .collection('messages')
+              .orderBy('createdAt')
+              .snapshots(),
+          builder: (context, snap) {
+            if (snap.hasError) {
+              return Center(child: Text(t('تعذر تحميل الرسائل',
+                  'Nachrichten konnten nicht geladen werden')));
+            }
+            final docs = snap.data?.docs ?? [];
+            if (docs.isEmpty) {
+              return Center(child: Text(t('ابدأ المحادثة',
+                  'Chat starten')));
+            }
+            return ListView(padding: const EdgeInsets.all(12), children: [
+              for (final doc in docs)
+                Align(
+                  alignment: doc.data()['senderId'] == widget.myUid
+                      ? AlignmentDirectional.centerEnd
+                      : AlignmentDirectional.centerStart,
+                  child: Container(
+                    margin: const EdgeInsets.only(bottom: 8),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: doc.data()['senderId'] == widget.myUid
+                          ? const Color(0xFF0E7A4F).withValues(alpha:.15)
+                          : Colors.grey.withValues(alpha:.15),
+                      borderRadius: BorderRadius.circular(16)),
+                    child: Text(doc.data()['text'] as String? ?? ''))),
+            ]);
+          },
+        )),
+        Padding(padding: const EdgeInsets.all(10), child: Row(children: [
+          Expanded(child: TextField(controller: ctrl, maxLength: 1000,
+            decoration: InputDecoration(
+              hintText: t('اكتب رسالة…','Nachricht schreiben…'),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(24))))),
+          const SizedBox(width: 8),
+          FilledButton(onPressed: _send,
+            child: Text(t('إرسال','Senden'))),
+        ])),
+      ]),
+    );
   }
 }
 
