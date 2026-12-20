@@ -391,6 +391,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
   StreamSubscription<String>? _fcmTokenSub;
   String userCountry = 'DE';
   bool isFounder = false;
+  static const founderEmail = 'ali.algnabe20000@gmail.com';
   String aboutText = '';
   List<({String label, String url})> contactLinks = const [
     (
@@ -555,11 +556,15 @@ class _SouqnaAppState extends State<SouqnaApp> {
       });
       _favSub?.cancel();
       _chatsSub?.cancel();
-      isFounder = false;
+      isFounder =
+          user?.email?.trim().toLowerCase() == founderEmail;
       if (user != null) {
         user.getIdTokenResult().then((r) {
           if (mounted) {
-            setState(() => isFounder = r.claims?['admin'] == true);
+            setState(() => isFounder = isFounder ||
+                r.claims?['admin'] == true ||
+                (r.claims?['email'] as String?)?.trim().toLowerCase() ==
+                    founderEmail);
           }
         }).catchError((_) {});
         _loadProfile(user);
