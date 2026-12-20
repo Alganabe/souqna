@@ -17,7 +17,8 @@ const facebookAppId = '';
 // Google web/server client ID from Firebase console (Authentication > Google
 // > Web SDK configuration). Empty = initialize without it; Android then
 // relies on SHA-1 fingerprint registered in Firebase project settings.
-const googleServerClientId = '';
+const googleServerClientId =
+    '122988780723-bkaie796cmv8bhsl4p18dg589v6230sq.apps.googleusercontent.com';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
