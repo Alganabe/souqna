@@ -1,3 +1,7 @@
+import 'dart:convert';
+import 'dart:math';
+
+import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -79,10 +83,34 @@ class _SouqnaAppState extends State<SouqnaApp> {
     });
   }
 
-  String _hash(String v) {
+  // Local-trial password storage only: salted, iterated SHA-256.
+  // Real accounts must use Firebase Auth; never store passwords server-side.
+  String _legacyHash(String v) {
     var h = 5381;
     for (final c in v.codeUnits) { h = ((h << 5) + h + c) & 0x7fffffff; }
     return h.toString();
+  }
+
+  String _newSalt() {
+    final r = Random.secure();
+    return base64UrlEncode(List<int>.generate(16, (_) => r.nextInt(256)));
+  }
+
+  String _hash(String password, String salt) {
+    var digest = sha256.convert(utf8.encode('$salt:$password'));
+    for (var i = 0; i < 10000; i++) {
+      digest = sha256.convert([...digest.bytes, ...utf8.encode(salt)]);
+    }
+    return digest.toString();
+  }
+
+  bool _constantTimeEquals(String a, String b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a.codeUnitAt(i) ^ b.codeUnitAt(i);
+    }
+    return diff == 0;
   }
 
   Future<String?> _auth(String name, String email, String city,
@@ -96,14 +124,26 @@ class _SouqnaAppState extends State<SouqnaApp> {
       await prefs.setString('souqna_name', name);
       await prefs.setString('souqna_email', email);
       await prefs.setString('souqna_city', city);
-      await prefs.setString('souqna_pass', _hash(password));
+      final salt = _newSalt();
+      await prefs.setString('souqna_salt', salt);
+      await prefs.setString('souqna_pass', _hash(password, salt));
     } else {
       if (savedEmail == null) {
         return t('لا حساب بعد، أنشئ حساباً أولاً', 'Noch kein Konto, bitte zuerst registrieren');
       }
-      if (savedEmail != email ||
-          prefs.getString('souqna_pass') != _hash(password)) {
+      final stored = prefs.getString('souqna_pass') ?? '';
+      final salt = prefs.getString('souqna_salt');
+      final ok = salt != null
+          ? _constantTimeEquals(stored, _hash(password, salt))
+          : _constantTimeEquals(stored, _legacyHash(password));
+      if (savedEmail != email || !ok) {
         return t('البريد أو كلمة السر غير صحيحة', 'E-Mail oder Passwort falsch');
+      }
+      if (salt == null) {
+        // Upgrade legacy weak hash on first successful login.
+        final newSalt = _newSalt();
+        await prefs.setString('souqna_salt', newSalt);
+        await prefs.setString('souqna_pass', _hash(password, newSalt));
       }
     }
     await prefs.setBool('souqna_session', true);
@@ -125,7 +165,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
   Future<void> _deleteAccount() async {
     final prefs = await SharedPreferences.getInstance();
-    for (final k in ['souqna_name','souqna_email','souqna_city','souqna_pass','souqna_session']) {
+    for (final k in ['souqna_name','souqna_email','souqna_city','souqna_pass','souqna_salt','souqna_session']) {
       await prefs.remove(k);
     }
     if (mounted) {
@@ -469,7 +509,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
                     child: Text(chats[seller]![i]))),
             ])),
             Padding(padding: const EdgeInsets.all(10), child: Row(children: [
-              Expanded(child: TextField(controller: ctrl,
+              Expanded(child: TextField(controller: ctrl, maxLength: 1000,
                 decoration: InputDecoration(
                   hintText: t('اكتب رسالة…','Nachricht schreiben…'),
                   border: OutlineInputBorder(
@@ -699,7 +739,7 @@ class _PublishFormState extends State<_PublishForm> {
             Text(t('أضف صوراً','Fotos hinzufügen')),
           ]))),
       const SizedBox(height: 14),
-      TextField(controller: title, decoration: dec(t('العنوان','Titel'), Icons.title)),
+      TextField(controller: title, maxLength: 80, decoration: dec(t('العنوان','Titel'), Icons.title)),
       const SizedBox(height: 12),
       DropdownButtonFormField<String>(initialValue: cat,
         decoration: dec(t('الفئة','Kategorie'), Icons.category),
@@ -707,7 +747,7 @@ class _PublishFormState extends State<_PublishForm> {
           DropdownMenuItem(value: c.key, child: Text(widget.ar ? c.ar : c.de))],
         onChanged: (v) => setState(() => cat = v!)),
       const SizedBox(height: 12),
-      TextField(controller: price, keyboardType: TextInputType.number,
+      TextField(controller: price, maxLength: 9, keyboardType: TextInputType.number,
         decoration: dec(t('السعر باليورو (0 = مجاني)','Preis in Euro (0 = gratis)'), Icons.euro)),
       SwitchListTile(title: Text(t('قابل للتفاوض','Verhandelbar (VB)')),
         value: negotiable, onChanged: (v) => setState(() => negotiable = v)),
@@ -721,21 +761,24 @@ class _PublishFormState extends State<_PublishForm> {
           onSelected: (_) => setState(() => condition = 'new'))),
       ]),
       const SizedBox(height: 12),
-      TextField(controller: city, decoration: dec(t('المدينة','Stadt'), Icons.location_on)),
+      TextField(controller: city, maxLength: 60, decoration: dec(t('المدينة','Stadt'), Icons.location_on)),
       const SizedBox(height: 12),
-      TextField(controller: desc, maxLines: 4,
+      TextField(controller: desc, maxLength: 2000, maxLines: 4,
         decoration: dec(t('الوصف','Beschreibung'), Icons.description)),
       const SizedBox(height: 18),
       FilledButton(onPressed: () {
-        if (title.text.trim().isEmpty || city.text.trim().isEmpty) {
+        final parsedPrice = int.tryParse(price.text.trim());
+        if (title.text.trim().length < 3 || city.text.trim().isEmpty ||
+            parsedPrice == null || parsedPrice < 0 || parsedPrice > 10000000) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
-            t('املأ العنوان والمدينة','Bitte Titel und Stadt ausfüllen'))));
+            t('تحقق من العنوان والمدينة والسعر (0 إلى 10 ملايين)',
+              'Titel, Stadt und Preis prüfen (0 bis 10 Mio.)'))));
           return;
         }
         final c = cats.firstWhere((e) => e.key == cat);
         widget.onAdd(Listing(
           id: widget.nextId(), titleAr: title.text.trim(), titleDe: title.text.trim(),
-          price: int.tryParse(price.text.trim()) ?? 0, city: city.text.trim(),
+          price: parsedPrice, city: city.text.trim(),
           category: cat, condition: condition, seller: widget.sellerName,
           descAr: desc.text.trim(), descDe: desc.text.trim(),
           icon: c.icon, color: c.color, negotiable: negotiable, mine: true));
@@ -853,8 +896,9 @@ class _AuthPageState extends State<_AuthPage> {
                     suffix: IconButton(
                       icon: Icon(showPass ? Icons.visibility_off : Icons.visibility),
                       onPressed: () => setState(() => showPass = !showPass))),
-                  validator: (v) => (v == null || v.length < 6)
-                    ? t('6 أحرف على الأقل', 'Mindestens 6 Zeichen') : null),
+                  validator: (v) => (v == null ||
+                          v.length < (signup ? 8 : 1) || v.length > 128)
+                    ? t('8 أحرف على الأقل', 'Mindestens 8 Zeichen') : null),
                 AnimatedSize(duration: const Duration(milliseconds: 350),
                   curve: Curves.easeInOut,
                   child: signup ? Column(children: [
