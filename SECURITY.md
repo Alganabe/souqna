@@ -1,13 +1,18 @@
 # Souqna — Security checklist
 
-Status: local trial app. No real backend connected yet.
+Status: Firebase Auth + Firestore integrated in app (v1.3.0).
 Firebase project `souqna-c55d2` exists (Auth Email/Google + Firestore
 Frankfurt, production mode). Rules in `firestore.rules` / `storage.rules`
 must be published in the Firebase Console before real users — they are
 NOT live until published there.
 
 ## Done in code
-- No API keys/secrets in repo; `.gitignore` blocks `.env*`, keystores,
+- No server secrets in repo. The Firebase client `apiKey` in
+  `lib/main.dart` is a public app identifier (ships in the APK),
+  not a secret; GitHub secret-scanning may flag it as a Google API
+  key. Protect it with Firestore/Auth rules and Google Cloud API-key
+  restrictions (Android package + SHA-1), not by hiding it.
+- `.gitignore` blocks `.env*`, keystores,
   `key.properties`, service-account JSON, `google-services.json`.
   (Firebase web/Android API keys are app identifiers, not secrets, but
   restrict them in Google Cloud Console to the app package + SHA-1.)

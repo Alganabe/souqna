@@ -11,6 +11,11 @@ Future<void> main() async {
   var ready = false;
   try {
     await Firebase.initializeApp(
+      // Firebase client config: apiKey/appId are public app identifiers,
+      // not secrets (they ship inside every APK). Real security comes
+      // from Firestore/Auth rules + API-key restrictions in Google Cloud
+      // (restrict key to package com.alganabe.souqna + signing SHA-1).
+      // Never put service-account keys or server secrets here.
       options: const FirebaseOptions(
         apiKey: 'AIzaSyBPOvKkW9BXIPfDb1vaZbuOJ4KXs_F98Yk',
         authDomain: 'souqna-c55d2.firebaseapp.com',
