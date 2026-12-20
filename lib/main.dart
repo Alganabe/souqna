@@ -13,7 +13,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 // Facebook login: fill after creating Meta app (see report). Empty = button
 // shows setup message instead of crashing.
-const facebookAppId = '';
+const facebookAppId = '1845157333406592';
 // Google web/server client ID from Firebase console (Authentication > Google
 // > Web SDK configuration). Empty = initialize without it; Android then
 // relies on SHA-1 fingerprint registered in Firebase project settings.

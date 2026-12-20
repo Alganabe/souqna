@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="facebook_app_id">1845157333406592</string>
+    <!-- Replace with the real Client Token from Meta Developer Dashboard
+         (App Settings > Advanced > Security > Client Token). -->
+    <string name="facebook_client_token">FACEBOOK_CLIENT_TOKEN_PLACEHOLDER</string>
+    <string name="fb_login_protocol_scheme">fb1845157333406592</string>
+</resources>
