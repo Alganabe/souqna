@@ -1,10 +1,12 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:image_picker/image_picker.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -37,10 +39,12 @@ class Listing {
     required this.price, required this.city, required this.category,
     required this.condition, required this.seller, required this.descAr,
     required this.descDe, required this.icon, required this.color,
-    this.negotiable = true, this.ownerId = '', this.demo = false});
+    this.negotiable = true, this.ownerId = '', this.demo = false,
+    this.payment = 'cash', this.photoPath, this.createdAtMs = 0});
   final String id; final String titleAr, titleDe, city, category, condition;
   final String seller, descAr, descDe, ownerId; final int price;
   final IconData icon; final Color color; final bool negotiable, demo;
+  final String payment; final String? photoPath; final int createdAtMs;
 }
 
 class Cat { const Cat(this.key, this.ar, this.de, this.icon, this.color);
@@ -69,6 +73,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
   int tab = 0;
   String query = '';
   String? catFilter;
+  String sortBy = 'newest';
+  String? condFilter;
   final favs = <String>{};
   final blocked = <String>{};
   final localListings = <Listing>[];
@@ -204,6 +210,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
       color: cat.color,
       negotiable: (d['negotiable'] as bool?) ?? true,
       ownerId: (d['ownerId'] as String?) ?? '',
+      payment: (d['payment'] as String?) ?? 'cash',
+      createdAtMs: (d['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0,
     );
   }
 
@@ -382,6 +390,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
         'category': draft.category,
         'condition': draft.condition,
         'negotiable': draft.negotiable,
+        'payment': draft.payment,
         'status': 'active',
         'createdAt': FieldValue.serverTimestamp(),
         'updatedAt': FieldValue.serverTimestamp(),
@@ -429,12 +438,27 @@ class _SouqnaAppState extends State<SouqnaApp> {
   String t(String a, String d) => ar ? a : d;
   String catName(String k) { final c = cats.firstWhere((e)=>e.key==k); return ar?c.ar:c.de; }
 
-  List<Listing> get visible => listings.where((l) =>
-    !blocked.contains(l.seller) &&
-    (catFilter == null || l.category == catFilter) &&
-    (query.isEmpty || l.titleAr.contains(query) ||
-     l.titleDe.toLowerCase().contains(query.toLowerCase()) ||
-     l.city.toLowerCase().contains(query.toLowerCase()))).toList();
+  String paymentLabel(String k) => switch (k) {
+    'transfer' => t('تحويل بنكي', 'Überweisung'),
+    'paypal' => 'PayPal',
+    _ => t('كاش عند الاستلام', 'Barzahlung bei Abholung'),
+  };
+
+  List<Listing> get visible {
+    final list = listings.where((l) =>
+      !blocked.contains(l.seller) &&
+      (catFilter == null || l.category == catFilter) &&
+      (condFilter == null || l.condition == condFilter) &&
+      (query.isEmpty || l.titleAr.contains(query) ||
+       l.titleDe.toLowerCase().contains(query.toLowerCase()) ||
+       l.city.toLowerCase().contains(query.toLowerCase()))).toList();
+    switch (sortBy) {
+      case 'cheap': list.sort((a, b) => a.price.compareTo(b.price));
+      case 'expensive': list.sort((a, b) => b.price.compareTo(a.price));
+      default: list.sort((a, b) => b.createdAtMs.compareTo(a.createdAtMs));
+    }
+    return list;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -506,12 +530,40 @@ class _SouqnaAppState extends State<SouqnaApp> {
           for (final c in cats) _catChip(c.key, ar?c.ar:c.de, c.icon, c.color),
         ])),
       const SizedBox(height: 8),
-      Text(catFilter == null ? t('أحدث الإعلانات','Neueste Anzeigen') : catName(catFilter!),
-        style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold)),
+      Row(children: [
+        Expanded(child: Text(catFilter == null ? t('أحدث الإعلانات','Neueste Anzeigen') : catName(catFilter!),
+          style: const TextStyle(fontSize: 20, fontWeight: FontWeight.bold))),
+        DropdownButton<String>(value: sortBy, underline: const SizedBox(),
+          items: [
+            DropdownMenuItem(value: 'newest', child: Text(t('الأحدث','Neueste'))),
+            DropdownMenuItem(value: 'cheap', child: Text(t('الأرخص','Günstigste'))),
+            DropdownMenuItem(value: 'expensive', child: Text(t('الأغلى','Teuerste'))),
+          ],
+          onChanged: (v) => setState(() => sortBy = v!)),
+      ]),
+      Wrap(spacing: 8, children: [
+        ChoiceChip(label: Text(t('الكل','Alle')), selected: condFilter == null,
+          onSelected: (_) => setState(() => condFilter = null)),
+        ChoiceChip(label: Text(t('جديد','Neu')), selected: condFilter == 'new',
+          onSelected: (_) => setState(() => condFilter = 'new')),
+        ChoiceChip(label: Text(t('مستعمل','Gebraucht')), selected: condFilter == 'used',
+          onSelected: (_) => setState(() => condFilter = 'used')),
+      ]),
       const SizedBox(height: 8),
+      if (widget.firebaseReady && !remoteLoaded)
+        const Padding(padding: EdgeInsets.all(24),
+          child: Center(child: CircularProgressIndicator())),
       if (visible.isEmpty)
         Padding(padding: const EdgeInsets.all(32),
-          child: Text(t('لا توجد نتائج','Keine Ergebnisse'), textAlign: TextAlign.center)),
+          child: Column(children: [
+            Text(t('لا توجد نتائج مطابقة','Keine passenden Ergebnisse'),
+              textAlign: TextAlign.center),
+            const SizedBox(height: 10),
+            OutlinedButton(
+              onPressed: () => setState(() {
+                query = ''; catFilter = null; condFilter = null; }),
+              child: Text(t('مسح الفلاتر','Filter löschen'))),
+          ])),
       for (final l in visible) _card(context, l),
     ]);
   }
@@ -535,11 +587,18 @@ class _SouqnaAppState extends State<SouqnaApp> {
           ]))));
   }
 
-  Widget _thumb(Listing l, double h) => Container(height: h, width: double.infinity,
-    decoration: BoxDecoration(
-      gradient: LinearGradient(colors: [l.color.withValues(alpha:.75), l.color.withValues(alpha:.35)]),
-      borderRadius: BorderRadius.circular(14)),
-    child: Icon(l.icon, size: h * .45, color: Colors.white));
+  Widget _thumb(Listing l, double h) {
+    if (l.photoPath != null && File(l.photoPath!).existsSync()) {
+      return ClipRRect(borderRadius: BorderRadius.circular(14),
+        child: Image.file(File(l.photoPath!), height: h,
+          width: double.infinity, fit: BoxFit.cover));
+    }
+    return Container(height: h, width: double.infinity,
+      decoration: BoxDecoration(
+        gradient: LinearGradient(colors: [l.color.withValues(alpha:.75), l.color.withValues(alpha:.35)]),
+        borderRadius: BorderRadius.circular(14)),
+      child: Icon(l.icon, size: h * .45, color: Colors.white));
+  }
 
   Widget _card(BuildContext context, Listing l) {
     return Card(margin: const EdgeInsets.only(bottom: 12),
@@ -558,6 +617,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
                   color: Color(0xFF0E7A4F))),
               Text('${l.city} • ${catName(l.category)} • '
                 '${l.condition == 'new' ? t('جديد','Neu') : t('مستعمل','Gebraucht')}'),
+              Text('💶 ${paymentLabel(l.payment)}',
+                style: const TextStyle(fontSize: 13, color: Colors.black54)),
             ])),
             IconButton(
               icon: Icon(favs.contains(l.id) ? Icons.favorite : Icons.favorite_border,
@@ -577,13 +638,6 @@ class _SouqnaAppState extends State<SouqnaApp> {
           ]),
           body: ListView(padding: const EdgeInsets.all(16), children: [
             _thumb(l, 240),
-            const SizedBox(height: 8),
-            Row(children: [
-              for (var i = 0; i < 3; i++)
-                Expanded(child: Padding(
-                  padding: EdgeInsetsDirectional.only(end: i < 2 ? 8 : 0),
-                  child: _thumb(l, 70))),
-            ]),
             const SizedBox(height: 16),
             Text(ar ? l.titleAr : l.titleDe,
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
@@ -597,6 +651,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
               Chip(avatar: const Icon(Icons.location_on, size: 18), label: Text(l.city)),
               Chip(label: Text(l.condition == 'new' ? t('جديد','Neu') : t('مستعمل','Gebraucht'))),
               Chip(label: Text(catName(l.category))),
+              Chip(avatar: const Icon(Icons.payments, size: 18),
+                label: Text(paymentLabel(l.payment))),
             ]),
             const SizedBox(height: 16),
             Text(t('الوصف','Beschreibung'),
@@ -606,7 +662,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
             ListTile(contentPadding: EdgeInsets.zero,
               leading: CircleAvatar(child: Text(l.seller.characters.first)),
               title: Text(l.seller),
-              subtitle: Text(t('بائع • يرد عادة خلال يوم','Verkäufer • antwortet meist am selben Tag')),
+              subtitle: Text('${l.city} • ${catName(l.category)}'),
               trailing: TextButton(
                 onPressed: () => _block(ctx, l),
                 child: Text(t('حظر','Blockieren')))),
@@ -664,13 +720,26 @@ class _SouqnaAppState extends State<SouqnaApp> {
   }
 
   void _report(BuildContext ctx, Listing l) {
-    showDialog<void>(context: ctx, builder: (d) => AlertDialog(
+    var reason = 'scam';
+    showDialog<void>(context: ctx, builder: (d) => StatefulBuilder(
+      builder: (d, setD) => AlertDialog(
       title: Text(t('إبلاغ عن الإعلان','Anzeige melden')),
-      content: Text(loggedIn && !l.demo
-        ? t('سيصل بلاغك للإدارة للمراجعة.',
-            'Ihre Meldung geht an die Verwaltung.')
-        : t('سجّل دخولك لإرسال بلاغ حقيقي.',
-            'Zum Melden bitte anmelden.')),
+      content: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(loggedIn && !l.demo
+          ? t('اختر السبب، وسيصل بلاغك للإدارة للمراجعة.',
+              'Grund wählen, Meldung geht an die Verwaltung.')
+          : t('سجّل دخولك لإرسال بلاغ حقيقي.',
+              'Zum Melden bitte anmelden.')),
+        for (final r in [
+          ('scam', t('احتيال / نصب', 'Betrug')),
+          ('wrong', t('معلومات خاطئة', 'Falsche Angaben')),
+          ('sold', t('المنتج مباع', 'Bereits verkauft')),
+          ('other', t('سبب آخر', 'Anderer Grund')),
+        ])
+          RadioListTile<String>(value: r.$1, groupValue: reason,
+            title: Text(r.$2), dense: true,
+            onChanged: (v) => setD(() => reason = v!)),
+      ]),
       actions: [
         TextButton(onPressed: () => Navigator.pop(d), child: Text(t('إلغاء','Abbrechen'))),
         FilledButton(onPressed: () async {
@@ -681,7 +750,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
               'reporterId': uid,
               'listingId': l.id,
               'ownerId': l.ownerId,
-              'reason': 'user report',
+              'reason': reason,
               'createdAt': FieldValue.serverTimestamp(),
             });
             if (ctx.mounted) {
@@ -696,7 +765,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
             }
           }
         }, child: Text(t('إبلاغ','Melden'))),
-      ]));
+      ])));
   }
 
   void _block(BuildContext ctx, Listing l) {
@@ -865,7 +934,28 @@ class _SouqnaAppState extends State<SouqnaApp> {
         Padding(padding: const EdgeInsets.symmetric(vertical: 16),
           child: Text(t('لا إعلانات بعد — انشر من زر «انشر».',
                         'Noch keine Anzeigen – über „Anzeige“ erstellen.'))),
-      for (final l in mine) _card(context, l),
+      for (final l in mine) ...[
+        _card(context, l),
+        Row(mainAxisAlignment: MainAxisAlignment.end, children: [
+          TextButton.icon(icon: const Icon(Icons.check_circle_outline),
+            label: Text(t('تم البيع', 'Verkauft')),
+            onPressed: () => _markSold(context, l)),
+          TextButton.icon(icon: const Icon(Icons.delete_outline, color: Colors.red),
+            label: Text(t('حذف', 'Löschen'),
+              style: const TextStyle(color: Colors.red)),
+            onPressed: () => _deleteListing(context, l)),
+        ]),
+      ],
+      if (blocked.isNotEmpty) ...[
+        const SizedBox(height: 12),
+        Text(t('المحظورون', 'Blockierte'),
+          style: const TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
+        for (final b in blocked)
+          ListTile(title: Text(b),
+            trailing: TextButton(
+              onPressed: () => setState(() => blocked.remove(b)),
+              child: Text(t('إلغاء الحظر', 'Entblocken')))),
+      ],
       const Divider(height: 36),
       ListTile(leading: const Icon(Icons.language),
         title: Text(t('اللغة: العربية', 'Sprache: Deutsch')),
@@ -906,6 +996,48 @@ class _SouqnaAppState extends State<SouqnaApp> {
             ]))),
       ],
     ]);
+  }
+
+  Future<void> _markSold(BuildContext context, Listing l) async {
+    try {
+      if (!l.demo && l.ownerId == uid) {
+        await FirebaseFirestore.instance.collection('listings').doc(l.id)
+            .update({'status': 'sold',
+              'updatedAt': FieldValue.serverTimestamp()});
+      }
+      if (mounted) {
+        setState(() => localListings.removeWhere((e) => e.id == l.id));
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('تم تعليم الإعلان كمباع', 'Als verkauft markiert'))));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('تعذر التحديث الآن', 'Aktualisierung fehlgeschlagen'))));
+      }
+    }
+  }
+
+  Future<void> _deleteListing(BuildContext context, Listing l) async {
+    try {
+      if (!l.demo && l.ownerId == uid) {
+        await FirebaseFirestore.instance.collection('listings').doc(l.id).delete();
+      }
+      if (mounted) {
+        setState(() => localListings.removeWhere((e) => e.id == l.id));
+      }
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('تم حذف الإعلان', 'Anzeige gelöscht'))));
+      }
+    } catch (_) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(t('تعذر الحذف الآن', 'Löschen fehlgeschlagen'))));
+      }
+    }
   }
 
   Widget _stat(String n, String label) => Expanded(child: Card(
@@ -951,7 +1083,11 @@ class _SouqnaAppState extends State<SouqnaApp> {
                 border: const OutlineInputBorder())),
             const SizedBox(height: 24),
             FilledButton(onPressed: () async {
-              if (name.text.trim().isEmpty) return;
+              if (name.text.trim().isEmpty) {
+                ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                  content: Text(t('اكتب اسمك أولاً', 'Bitte Namen eingeben'))));
+                return;
+              }
               try {
                 await FirebaseFirestore.instance
                     .collection('users').doc(uid).update({
@@ -993,8 +1129,9 @@ class _PublishForm extends StatefulWidget {
 class _PublishFormState extends State<_PublishForm> {
   final title = TextEditingController(), price = TextEditingController(),
         desc = TextEditingController(), city = TextEditingController();
-  String cat = 'electronics', condition = 'used';
-  bool negotiable = true;
+  String cat = 'electronics', condition = 'used', payment = 'cash';
+  bool negotiable = true, busy = false;
+  String? photoPath;
   @override void dispose() {
     title.dispose(); price.dispose(); desc.dispose(); city.dispose();
     super.dispose();
@@ -1007,17 +1144,29 @@ class _PublishFormState extends State<_PublishForm> {
       Text(t('انشر إعلانك','Anzeige erstellen'),
         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const SizedBox(height: 14),
-      InkWell(onTap: () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(t('رفع الصور يأتي بعد تفعيل تخزين الصور على الخادم',
-                          'Foto-Upload kommt nach Aktivierung des Server-Speichers')))),
-        child: Container(height: 120,
-          decoration: BoxDecoration(color: Colors.grey.withValues(alpha:.12),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: Colors.grey)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-            const Icon(Icons.add_a_photo, size: 36),
-            Text(t('أضف صوراً','Fotos hinzufügen')),
-          ]))),
+      InkWell(onTap: () async {
+          final picked = await ImagePicker()
+              .pickImage(source: ImageSource.gallery, maxWidth: 1600);
+          if (picked != null && mounted) {
+            setState(() => photoPath = picked.path);
+          }
+        },
+        child: photoPath != null
+          ? ClipRRect(borderRadius: BorderRadius.circular(14),
+              child: Image.file(File(photoPath!), height: 180,
+                width: double.infinity, fit: BoxFit.cover))
+          : Container(height: 120,
+              decoration: BoxDecoration(color: Colors.grey.withValues(alpha:.12),
+                borderRadius: BorderRadius.circular(14),
+                border: Border.all(color: Colors.grey)),
+              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
+                const Icon(Icons.add_a_photo, size: 36),
+                Text(t('أضف صورة من هاتفك','Foto vom Handy hinzufügen')),
+              ]))),
+      Padding(padding: const EdgeInsets.only(top: 6),
+        child: Text(t('الصورة للمعاينة على هاتفك حالياً؛ رفعها لكل الناس يأتي بعد تفعيل تخزين الصور.',
+                      'Foto ist aktuell nur Vorschau auf deinem Handy; Upload für alle kommt mit dem Speicher.'),
+          style: const TextStyle(fontSize: 12, color: Colors.black54))),
       const SizedBox(height: 14),
       TextField(controller: title, maxLength: 80, decoration: dec(t('العنوان','Titel'), Icons.title)),
       const SizedBox(height: 12),
@@ -1041,12 +1190,27 @@ class _PublishFormState extends State<_PublishForm> {
           onSelected: (_) => setState(() => condition = 'new'))),
       ]),
       const SizedBox(height: 12),
+      Text(t('طريقة الدفع','Zahlungsart'),
+        style: const TextStyle(fontWeight: FontWeight.bold)),
+      const SizedBox(height: 6),
+      Wrap(spacing: 8, children: [
+        ChoiceChip(label: Text(t('كاش عند الاستلام','Bar bei Abholung')),
+          selected: payment == 'cash',
+          onSelected: (_) => setState(() => payment = 'cash')),
+        ChoiceChip(label: Text(t('تحويل بنكي','Überweisung')),
+          selected: payment == 'transfer',
+          onSelected: (_) => setState(() => payment = 'transfer')),
+        ChoiceChip(label: const Text('PayPal'),
+          selected: payment == 'paypal',
+          onSelected: (_) => setState(() => payment = 'paypal')),
+      ]),
+      const SizedBox(height: 12),
       TextField(controller: city, maxLength: 60, decoration: dec(t('المدينة','Stadt'), Icons.location_on)),
       const SizedBox(height: 12),
       TextField(controller: desc, maxLength: 2000, maxLines: 4,
         decoration: dec(t('الوصف','Beschreibung'), Icons.description)),
       const SizedBox(height: 18),
-      FilledButton(onPressed: () async {
+      FilledButton(onPressed: busy ? null : () async {
         final parsedPrice = int.tryParse(price.text.trim());
         if (title.text.trim().length < 3 || city.text.trim().isEmpty ||
             parsedPrice == null || parsedPrice < 0 || parsedPrice > 10000000) {
@@ -1055,6 +1219,7 @@ class _PublishFormState extends State<_PublishForm> {
               'Titel, Stadt und Preis prüfen (0 bis 10 Mio.)'))));
           return;
         }
+        setState(() => busy = true);
         final c = cats.firstWhere((e) => e.key == cat);
         final msg = await widget.onAdd(Listing(
           id: 'local${DateTime.now().millisecondsSinceEpoch}',
@@ -1062,12 +1227,22 @@ class _PublishFormState extends State<_PublishForm> {
           price: parsedPrice, city: city.text.trim(),
           category: cat, condition: condition, seller: widget.sellerName,
           descAr: desc.text.trim(), descDe: desc.text.trim(),
-          icon: c.icon, color: c.color, negotiable: negotiable));
-        if (!context.mounted) return;
+          icon: c.icon, color: c.color, negotiable: negotiable,
+          payment: payment, photoPath: photoPath,
+          createdAtMs: DateTime.now().millisecondsSinceEpoch));
+        if (!mounted) return;
+        setState(() => busy = false);
+        if (msg == null) {
+          title.clear(); price.clear(); desc.clear(); city.clear();
+          setState(() => photoPath = null);
+        }
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
           msg ?? t('نُشر إعلانك، صار يظهر لكل الناس',
                    'Anzeige veröffentlicht, für alle sichtbar'))));
-      }, child: Text(t('نشر الإعلان','Anzeige veröffentlichen'))),
+      }, child: busy
+          ? const SizedBox(width: 22, height: 22,
+              child: CircularProgressIndicator())
+          : Text(t('نشر الإعلان','Anzeige veröffentlichen'))),
     ]);
   }
 }
@@ -1124,8 +1299,7 @@ class _AuthPageState extends State<_AuthPage> {
     style: OutlinedButton.styleFrom(
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
       padding: const EdgeInsets.symmetric(vertical: 12)),
-    onPressed: label == 'Google'
-      ? () async {
+    onPressed: () async {
           setState(() => busy = true);
           final err = await widget.onGoogle();
           if (!mounted) return;
@@ -1136,11 +1310,9 @@ class _AuthPageState extends State<_AuthPage> {
           } else {
             Navigator.pop(context);
           }
-        }
-      : () => ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(t('$label: معاينة فقط حالياً',
-                          '$label: derzeit nur Vorschau')))),
-    child: Icon(icon));
+        },
+    child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+      Icon(icon), const SizedBox(width: 8), Text(label)]));
 
   @override
   Widget build(BuildContext context) {
@@ -1226,6 +1398,34 @@ class _AuthPageState extends State<_AuthPage> {
                       : Text(signup ? t('إنشاء حساب', 'Create account')
                                     : t('تسجيل الدخول', 'Log in'),
                           style: const TextStyle(fontSize: 17)))),
+                if (!signup)
+                  Align(alignment: AlignmentDirectional.centerEnd,
+                    child: TextButton(
+                      onPressed: busy ? null : () async {
+                        final mail = email.text.trim().toLowerCase();
+                        if (!mail.contains('@')) {
+                          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                            content: Text(t('اكتب بريدك أولاً',
+                                'Bitte zuerst E-Mail eingeben'))));
+                          return;
+                        }
+                        try {
+                          await FirebaseAuth.instance
+                              .sendPasswordResetEmail(email: mail);
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                              content: Text(t('أرسلنا رابط إعادة كلمة السر إلى بريدك',
+                                  'Link zum Zurücksetzen wurde gesendet'))));
+                          }
+                        } catch (_) {
+                          if (mounted) {
+                            ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                              content: Text(t('تعذر الإرسال، تحقق من البريد',
+                                  'Senden fehlgeschlagen, E-Mail prüfen'))));
+                          }
+                        }
+                      },
+                      child: Text(t('نسيت كلمة السر؟', 'Passwort vergessen?')))),
                 const SizedBox(height: 18),
                 Row(children: [
                   const Expanded(child: Divider()),
@@ -1234,13 +1434,8 @@ class _AuthPageState extends State<_AuthPage> {
                   const Expanded(child: Divider()),
                 ]),
                 const SizedBox(height: 14),
-                Row(children: [
-                  Expanded(child: social('Google', Icons.g_mobiledata)),
-                  const SizedBox(width: 10),
-                  Expanded(child: social('Facebook', Icons.facebook)),
-                  const SizedBox(width: 10),
-                  Expanded(child: social('Apple', Icons.apple)),
-                ]),
+                SizedBox(width: double.infinity,
+                  child: social('Google', Icons.g_mobiledata)),
                 const SizedBox(height: 16),
                 TextButton(
                   onPressed: () => setState(() => signup = !signup),
@@ -1289,8 +1484,9 @@ class _ChatPageState extends State<_ChatPage> {
       });
     } catch (_) {
       if (mounted) {
+        ctrl.text = text;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(widget.t('تعذر إرسال الرسالة',
+            content: Text(widget.t('تعذر إرسال الرسالة، حاول ثانية',
                 'Nachricht konnte nicht gesendet werden'))));
       }
     }
@@ -1343,6 +1539,8 @@ class _ChatPageState extends State<_ChatPage> {
         )),
         Padding(padding: const EdgeInsets.all(10), child: Row(children: [
           Expanded(child: TextField(controller: ctrl, maxLength: 1000,
+            textInputAction: TextInputAction.send,
+            onSubmitted: (_) => _send(),
             decoration: InputDecoration(
               hintText: t('اكتب رسالة…','Nachricht schreiben…'),
               border: OutlineInputBorder(
