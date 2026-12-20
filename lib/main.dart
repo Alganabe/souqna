@@ -11,6 +11,8 @@ import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'countries.dart';
+
 // Facebook login code is kept, but the button stays hidden until the
 // Firebase Facebook provider (App Secret) + Meta client token are configured,
 // so group-launch users never hit a broken button. Flip to true when ready.
@@ -54,11 +56,21 @@ class Listing {
     required this.condition, required this.seller, required this.descAr,
     required this.descDe, required this.icon, required this.color,
     this.negotiable = true, this.ownerId = '', this.demo = false,
-    this.payment = 'cash', this.photoPath, this.imageUrl, this.createdAtMs = 0});
+    this.payment = 'cash', this.photoPath, this.imageUrl, this.createdAtMs = 0,
+    this.currency = 'EUR', this.country = '',
+    this.photoPaths = const [], this.imageUrls = const []});
   final String id; final String titleAr, titleDe, city, category, condition;
   final String seller, descAr, descDe, ownerId; final int price;
   final IconData icon; final Color color; final bool negotiable, demo;
   final String payment; final String? photoPath; final String? imageUrl; final int createdAtMs;
+  final String currency, country;
+  final List<String> photoPaths, imageUrls;
+  List<String> get images => imageUrls.isNotEmpty
+      ? imageUrls
+      : (imageUrl != null && imageUrl!.isNotEmpty ? [imageUrl!] : const []);
+  List<String> get localPhotos => photoPaths.isNotEmpty
+      ? photoPaths
+      : (photoPath != null ? [photoPath!] : const []);
 }
 
 class Cat { const Cat(this.key, this.ar, this.de, this.icon, this.color);
@@ -116,6 +128,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
   ];
 
   String? userName, userEmail, userCity;
+  String userCountry = 'DE';
+  String get userCurrency => countryByCode(userCountry).currency;
   bool get loggedIn => widget.firebaseReady && fbUser != null;
   String get uid => fbUser?.uid ?? '';
   List<Listing> get listings => [
@@ -171,6 +185,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
         userEmail = user?.email;
         if (user == null) {
           userName = userCity = null;
+          userCountry = 'DE';
           favs.clear();
           chatDocs = [];
         }
@@ -248,6 +263,10 @@ class _SouqnaAppState extends State<SouqnaApp> {
       ownerId: (d['ownerId'] as String?) ?? '',
       payment: (d['payment'] as String?) ?? 'cash',
       imageUrl: d['imageUrl'] as String?,
+      imageUrls: ((d['imageUrls'] as List?) ?? const [])
+          .whereType<String>().take(8).toList(),
+      currency: (d['currency'] as String?) ?? 'EUR',
+      country: (d['country'] as String?) ?? '',
       createdAtMs: (d['createdAt'] as Timestamp?)?.millisecondsSinceEpoch ?? 0,
     );
   }
@@ -261,6 +280,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
       setState(() {
         userName = (d?['name'] as String?) ?? user.displayName;
         userCity = d?['city'] as String?;
+        userCountry = (d?['country'] as String?) ?? 'DE';
         userEmail = user.email;
       });
     } catch (_) {
@@ -497,18 +517,22 @@ class _SouqnaAppState extends State<SouqnaApp> {
     if (!loggedIn) {
       return t('سجّل دخولك أولاً', 'Bitte zuerst anmelden');
     }
-    String? imageUrl;
-    if (draft.photoPath != null) {
+    final imageUrls = <String>[];
+    for (final path in draft.localPhotos.take(8)) {
       try {
-        imageUrl = await _uploadToCloudinary(draft.photoPath!);
+        imageUrls.add(await _uploadToCloudinary(path));
       } catch (_) {
-        return t('تعذر رفع الصورة، تحقق من الإنترنت وحاول من جديد',
-            'Foto-Upload fehlgeschlagen, Internet prüfen und erneut versuchen');
+        return t('تعذر رفع إحدى الصور، تحقق من الإنترنت وحاول من جديد',
+            'Ein Foto konnte nicht hochgeladen werden, Internet prüfen');
       }
     }
+    final imageUrl = imageUrls.isEmpty ? null : imageUrls.first;
     try {
       await FirebaseFirestore.instance.collection('listings').add({
         if (imageUrl != null) 'imageUrl': imageUrl,
+        if (imageUrls.isNotEmpty) 'imageUrls': imageUrls,
+        'currency': draft.currency,
+        'country': draft.country,
         'ownerId': uid,
         'sellerName': userName ?? 'Souqna',
         'title': draft.titleAr,
@@ -536,6 +560,8 @@ class _SouqnaAppState extends State<SouqnaApp> {
             descAr: draft.descAr, descDe: draft.descDe, icon: draft.icon,
             color: draft.color, negotiable: draft.negotiable,
             payment: draft.payment, photoPath: draft.photoPath,
+            photoPaths: draft.localPhotos, imageUrls: imageUrls,
+            currency: draft.currency, country: draft.country,
             imageUrl: imageUrl, createdAtMs: draft.createdAtMs));
           tab = 0;
         });
@@ -759,7 +785,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
               Text(ar ? l.titleAr : l.titleDe,
                 style: const TextStyle(fontSize: 17, fontWeight: FontWeight.bold)),
               const SizedBox(height: 4),
-              Text(l.price == 0 ? t('مجاني','Zu verschenken') : '${l.price} €',
+              Text(l.price == 0 ? t('مجاني','Zu verschenken') : formatPrice(l.price, l.currency),
                 style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold,
                   color: Color(0xFF0E7A4F))),
               Text('${l.city} • ${catName(l.category)} • '
@@ -774,6 +800,41 @@ class _SouqnaAppState extends State<SouqnaApp> {
           ]))));
   }
 
+  Widget _gallery(BuildContext context, Listing l) {
+    final urls = l.images;
+    final files = l.localPhotos.where((f) => File(f).existsSync()).toList();
+    final count = urls.isNotEmpty ? urls.length : files.length;
+    if (count == 0) return _thumb(l, 240);
+    return _Carousel(
+      count: count,
+      item: (i) => urls.isNotEmpty
+          ? Image.network(urls[i], height: 260, width: double.infinity,
+              fit: BoxFit.cover,
+              errorBuilder: (_, __, ___) => _thumb(l, 260))
+          : Image.file(File(files[i]), height: 260,
+              width: double.infinity, fit: BoxFit.cover),
+      onTap: (i) => _openGallery(context, l, i),
+      hint: t('اضغط الصورة للتكبير', 'Foto antippen zum Vergrößern'),
+    );
+  }
+
+  void _openGallery(BuildContext context, Listing l, int start) {
+    final urls = l.images;
+    final files = l.localPhotos.where((f) => File(f).existsSync()).toList();
+    final count = urls.isNotEmpty ? urls.length : files.length;
+    if (count == 0) return;
+    Navigator.of(context).push(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (ctx) => _FullGallery(
+        count: count, start: start,
+        item: (i) => urls.isNotEmpty
+            ? Image.network(urls[i], fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) =>
+                    const Icon(Icons.broken_image, color: Colors.white, size: 64))
+            : Image.file(File(files[i]), fit: BoxFit.contain),
+      )));
+  }
+
   void _detail(BuildContext context, Listing l) {
     Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
       Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
@@ -784,13 +845,13 @@ class _SouqnaAppState extends State<SouqnaApp> {
               onPressed: () => _report(ctx, l)),
           ]),
           body: ListView(padding: const EdgeInsets.all(16), children: [
-            _thumb(l, 240),
+            _gallery(context, l),
             const SizedBox(height: 16),
             Text(ar ? l.titleAr : l.titleDe,
               style: const TextStyle(fontSize: 24, fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
             Text(l.price == 0 ? t('مجاني','Zu verschenken')
-                : '${l.price} €${l.negotiable ? t('  (قابل للتفاوض)','  (VB)') : ''}',
+                : '${formatPrice(l.price, l.currency)}${l.negotiable ? t('  (قابل للتفاوض)','  (VB)') : ''}',
               style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold,
                 color: Color(0xFF0E7A4F))),
             const SizedBox(height: 8),
@@ -944,6 +1005,7 @@ class _SouqnaAppState extends State<SouqnaApp> {
     }
     return _PublishForm(
       ar: ar, t: t, sellerName: userName ?? t('أنا', 'Ich'),
+      country: userCountry, currency: userCurrency,
       onAdd: _publishListing);
   }
 
@@ -1032,8 +1094,11 @@ class _SouqnaAppState extends State<SouqnaApp> {
               color: Colors.white)),
           if (loggedIn) ...[
             Text(userEmail ?? '', style: const TextStyle(color: Colors.white)),
-            if ((userCity ?? '').isNotEmpty)
-              Text('📍 ${userCity!}', style: const TextStyle(color: Colors.white)),
+            Text('📍 ${[if ((userCity ?? '').isNotEmpty) userCity!,
+                  ar ? countryByCode(userCountry).ar
+                     : countryByCode(userCountry).de].join('، ')}'
+                 ' • ${userCurrency} ${currencySymbol(userCurrency)}',
+              style: const TextStyle(color: Colors.white)),
           ] else
             Text(t('أنشئ حسابك لتنشر وتراسل البائعين',
                    'Konto erstellen zum Verkaufen und Schreiben'),
@@ -1221,11 +1286,13 @@ class _SouqnaAppState extends State<SouqnaApp> {
   void _editProfile(BuildContext context) {
     final name = TextEditingController(text: userName ?? '');
     final city = TextEditingController(text: userCity ?? '');
+    var country = userCountry;
     Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
       Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
         child: Scaffold(
           appBar: AppBar(title: Text(t('تعديل الملف الشخصي', 'Profil bearbeiten'))),
-          body: ListView(padding: const EdgeInsets.all(20), children: [
+          body: StatefulBuilder(builder: (ctx, setLocal) =>
+            ListView(padding: const EdgeInsets.all(20), children: [
             Center(child: CircleAvatar(radius: 44,
               backgroundColor: const Color(0xFFE3E8FF),
               child: Text((userName?.isNotEmpty ?? false)
@@ -1246,6 +1313,18 @@ class _SouqnaAppState extends State<SouqnaApp> {
               prefixIcon: const Icon(Icons.location_on),
               border: const OutlineInputBorder())),
             const SizedBox(height: 14),
+            DropdownButtonFormField<String>(
+              initialValue: country, isExpanded: true,
+              decoration: InputDecoration(
+                labelText: t('البلد (عملة إعلاناتك تلقائياً)', 'Land (Währung automatisch)'),
+                prefixIcon: const Icon(Icons.public),
+                border: const OutlineInputBorder()),
+              items: [for (final c in countries)
+                DropdownMenuItem(value: c.code,
+                  child: Text('${ar ? c.ar : c.de} • ${c.currency} ${currencySymbol(c.currency)}',
+                    overflow: TextOverflow.ellipsis))],
+              onChanged: (v) => setLocal(() => country = v!)),
+            const SizedBox(height: 14),
             TextField(enabled: false,
               controller: TextEditingController(text: userEmail ?? ''),
               decoration: InputDecoration(
@@ -1261,10 +1340,12 @@ class _SouqnaAppState extends State<SouqnaApp> {
               }
               try {
                 await FirebaseFirestore.instance
-                    .collection('users').doc(uid).update({
+                    .collection('users').doc(uid).set({
                   'name': name.text.trim(),
                   'city': city.text.trim(),
-                });
+                  'country': country,
+                  'currency': countryByCode(country).currency,
+                }, SetOptions(merge: true));
                 await fbUser?.updateDisplayName(name.text.trim());
               } catch (_) {
                 if (ctx.mounted) {
@@ -1278,20 +1359,101 @@ class _SouqnaAppState extends State<SouqnaApp> {
               setState(() {
                 userName = name.text.trim();
                 userCity = city.text.trim();
+                userCountry = country;
               });
               if (ctx.mounted) Navigator.pop(ctx);
             }, child: Text(t('حفظ', 'Speichern'))),
-          ]),
+          ])),
         ))));
   }
 
 }
 
+class _Carousel extends StatefulWidget {
+  const _Carousel({required this.count, required this.item,
+    required this.onTap, required this.hint});
+  final int count;
+  final Widget Function(int) item;
+  final void Function(int) onTap;
+  final String hint;
+  @override State<_Carousel> createState() => _CarouselState();
+}
+
+class _CarouselState extends State<_Carousel> {
+  final _ctl = PageController();
+  int _page = 0;
+  @override void dispose() { _ctl.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) {
+    return Column(children: [
+      ClipRRect(borderRadius: BorderRadius.circular(14),
+        child: Stack(children: [
+          SizedBox(height: 260, child: PageView.builder(
+            controller: _ctl, itemCount: widget.count,
+            onPageChanged: (i) => setState(() => _page = i),
+            itemBuilder: (_, i) => GestureDetector(
+              onTap: () => widget.onTap(i), child: widget.item(i)))),
+          PositionedDirectional(bottom: 8, end: 8,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(color: Colors.black54,
+                borderRadius: BorderRadius.circular(10)),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                const Icon(Icons.zoom_in, color: Colors.white, size: 16),
+                const SizedBox(width: 4),
+                Text('${_page + 1}/${widget.count}',
+                  style: const TextStyle(color: Colors.white, fontSize: 12)),
+              ]))),
+        ])),
+      if (widget.count > 1)
+        Padding(padding: const EdgeInsets.only(top: 8),
+          child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+            for (var i = 0; i < widget.count; i++)
+              Container(width: i == _page ? 18 : 8, height: 8,
+                margin: const EdgeInsets.symmetric(horizontal: 3),
+                decoration: BoxDecoration(
+                  color: i == _page ? const Color(0xFF0E7A4F) : Colors.grey.shade400,
+                  borderRadius: BorderRadius.circular(4))),
+          ])),
+      Text(widget.hint,
+        style: const TextStyle(fontSize: 12, color: Colors.black54)),
+    ]);
+  }
+}
+
+class _FullGallery extends StatefulWidget {
+  const _FullGallery({required this.count, required this.start,
+    required this.item});
+  final int count, start;
+  final Widget Function(int) item;
+  @override State<_FullGallery> createState() => _FullGalleryState();
+}
+
+class _FullGalleryState extends State<_FullGallery> {
+  late final _ctl = PageController(initialPage: widget.start);
+  late int _page = widget.start;
+  @override void dispose() { _ctl.dispose(); super.dispose(); }
+  @override Widget build(BuildContext context) {
+    return Scaffold(
+      backgroundColor: Colors.black,
+      appBar: AppBar(backgroundColor: Colors.black,
+        foregroundColor: Colors.white,
+        title: Text('${_page + 1} / ${widget.count}')),
+      body: PageView.builder(
+        controller: _ctl, itemCount: widget.count,
+        onPageChanged: (i) => setState(() => _page = i),
+        itemBuilder: (_, i) => InteractiveViewer(
+          minScale: 1, maxScale: 5,
+          child: Center(child: widget.item(i)))),
+    );
+  }
+}
+
 class _PublishForm extends StatefulWidget {
   const _PublishForm({required this.ar, required this.t,
-    required this.onAdd, required this.sellerName});
+    required this.onAdd, required this.sellerName,
+    this.country = 'DE', this.currency = 'EUR'});
   final bool ar;
-  final String sellerName;
+  final String sellerName, country, currency;
   final String Function(String, String) t;
   final Future<String?> Function(Listing) onAdd;
   @override State<_PublishForm> createState() => _PublishFormState();
@@ -1302,7 +1464,8 @@ class _PublishFormState extends State<_PublishForm> {
         desc = TextEditingController(), city = TextEditingController();
   String cat = 'electronics', condition = 'used', payment = 'cash';
   bool negotiable = true, busy = false;
-  String? photoPath;
+  final photoPaths = <String>[];
+  late String currency = widget.currency;
   @override void dispose() {
     title.dispose(); price.dispose(); desc.dispose(); city.dispose();
     super.dispose();
@@ -1315,29 +1478,49 @@ class _PublishFormState extends State<_PublishForm> {
       Text(t('انشر إعلانك','Anzeige erstellen'),
         style: const TextStyle(fontSize: 22, fontWeight: FontWeight.bold)),
       const SizedBox(height: 14),
-      InkWell(onTap: () async {
-          final picked = await ImagePicker()
-              .pickImage(source: ImageSource.gallery, maxWidth: 1024, maxHeight: 1024,
-              imageQuality: 65);
-          if (picked != null && mounted) {
-            setState(() => photoPath = picked.path);
+      if (photoPaths.isNotEmpty)
+        SizedBox(height: 120, child: ListView(
+          scrollDirection: Axis.horizontal,
+          children: [
+            for (var i = 0; i < photoPaths.length; i++)
+              Padding(padding: const EdgeInsetsDirectional.only(end: 8),
+                child: Stack(children: [
+                  ClipRRect(borderRadius: BorderRadius.circular(12),
+                    child: Image.file(File(photoPaths[i]),
+                      width: 120, height: 120, fit: BoxFit.cover)),
+                  PositionedDirectional(top: 2, end: 2,
+                    child: IconButton.filled(
+                      iconSize: 18, visualDensity: VisualDensity.compact,
+                      icon: const Icon(Icons.close),
+                      onPressed: () => setState(() => photoPaths.removeAt(i)))),
+                  if (i == 0)
+                    PositionedDirectional(bottom: 4, start: 4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(color: Colors.black54,
+                          borderRadius: BorderRadius.circular(8)),
+                        child: Text(t('الرئيسية', 'Hauptfoto'),
+                          style: const TextStyle(color: Colors.white, fontSize: 11)))),
+                ])),
+          ])),
+      const SizedBox(height: 10),
+      OutlinedButton.icon(
+        icon: const Icon(Icons.add_a_photo),
+        label: Text(photoPaths.isEmpty
+            ? t('أضف صوراً من هاتفك (إلزامية، حتى 8)', 'Fotos hinzufügen (Pflicht, bis 8)')
+            : t('أضف صوراً أخرى (${photoPaths.length}/8)', 'Weitere Fotos (${photoPaths.length}/8)')),
+        onPressed: photoPaths.length >= 8 ? null : () async {
+          final picked = await ImagePicker().pickMultiImage(
+              maxWidth: 1024, maxHeight: 1024, imageQuality: 65,
+              limit: 8 - photoPaths.length);
+          if (picked.isNotEmpty && mounted) {
+            setState(() => photoPaths.addAll(
+                picked.map((e) => e.path).take(8 - photoPaths.length)));
           }
-        },
-        child: photoPath != null
-          ? ClipRRect(borderRadius: BorderRadius.circular(14),
-              child: Image.file(File(photoPath!), height: 180,
-                width: double.infinity, fit: BoxFit.cover))
-          : Container(height: 120,
-              decoration: BoxDecoration(color: Colors.grey.withValues(alpha:.12),
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: Colors.grey)),
-              child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
-                const Icon(Icons.add_a_photo, size: 36),
-                Text(t('أضف صورة من هاتفك (إلزامية)','Foto hinzufügen (Pflicht)')),
-              ]))),
+        }),
       Padding(padding: const EdgeInsets.only(top: 6),
-        child: Text(t('الصورة تُرفع مع الإعلان وتظهر لكل الناس.',
-                      'Das Foto wird mit der Anzeige hochgeladen und ist für alle sichtbar.'),
+        child: Text(t('الصور تُرفع مع الإعلان وتظهر لكل الناس، الأولى هي الرئيسية.',
+                      'Fotos werden mit der Anzeige hochgeladen; das erste ist das Hauptfoto.'),
           style: const TextStyle(fontSize: 12, color: Colors.black54))),
       const SizedBox(height: 14),
       TextField(controller: title, maxLength: 80, decoration: dec(t('العنوان','Titel'), Icons.title)),
@@ -1348,8 +1531,24 @@ class _PublishFormState extends State<_PublishForm> {
           DropdownMenuItem(value: c.key, child: Text(widget.ar ? c.ar : c.de))],
         onChanged: (v) => setState(() => cat = v!)),
       const SizedBox(height: 12),
-      TextField(controller: price, maxLength: 9, keyboardType: TextInputType.number,
-        decoration: dec(t('السعر باليورو (0 = مجاني)','Preis in Euro (0 = gratis)'), Icons.euro)),
+      Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Expanded(flex: 3, child: TextField(controller: price, maxLength: 9,
+          keyboardType: TextInputType.number,
+          decoration: dec(t('السعر (0 = مجاني)','Preis (0 = gratis)'), Icons.payments))),
+        const SizedBox(width: 10),
+        Expanded(flex: 2, child: DropdownButtonFormField<String>(
+          initialValue: commonCurrencies.contains(currency) ? currency : null,
+          isExpanded: true,
+          decoration: dec(t('العملة','Währung'), Icons.currency_exchange),
+          hint: Text('$currency ${currencySymbol(currency)}'),
+          items: [for (final c in {...commonCurrencies, currency})
+            DropdownMenuItem(value: c,
+              child: Text('$c ${currencySymbol(c)}', overflow: TextOverflow.ellipsis))],
+          onChanged: (v) => setState(() => currency = v!))),
+      ]),
+      Text(t('العملة الافتراضية من بلدك في الملف الشخصي (${countryByCode(widget.country).ar})، وتقدر تغيّرها هنا.',
+             'Standardwährung aus deinem Land im Profil, hier änderbar.'),
+        style: const TextStyle(fontSize: 12, color: Colors.black54)),
       SwitchListTile(title: Text(t('قابل للتفاوض','Verhandelbar (VB)')),
         value: negotiable, onChanged: (v) => setState(() => negotiable = v)),
       Row(children: [
@@ -1384,7 +1583,7 @@ class _PublishFormState extends State<_PublishForm> {
       const SizedBox(height: 18),
       FilledButton(onPressed: busy ? null : () async {
         final parsedPrice = int.tryParse(price.text.trim());
-        if (photoPath == null) {
+        if (photoPaths.isEmpty) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
             t('اختر صورة للإعلان أولاً، الصورة إلزامية حتى تظهر للناس',
               'Bitte zuerst ein Foto wählen (Pflicht)'))));
@@ -1406,13 +1605,15 @@ class _PublishFormState extends State<_PublishForm> {
           category: cat, condition: condition, seller: widget.sellerName,
           descAr: desc.text.trim(), descDe: desc.text.trim(),
           icon: c.icon, color: c.color, negotiable: negotiable,
-          payment: payment, photoPath: photoPath,
+          payment: payment, photoPath: photoPaths.first,
+          photoPaths: List.of(photoPaths),
+          currency: currency, country: widget.country,
           createdAtMs: DateTime.now().millisecondsSinceEpoch));
         if (!mounted) return;
         setState(() => busy = false);
         if (msg == null) {
           title.clear(); price.clear(); desc.clear(); city.clear();
-          setState(() => photoPath = null);
+          setState(() => photoPaths.clear());
         }
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(
           msg ?? t('نُشر إعلانك، صار يظهر لكل الناس',
@@ -1422,7 +1623,7 @@ class _PublishFormState extends State<_PublishForm> {
               const SizedBox(width: 20, height: 20,
                 child: CircularProgressIndicator(color: Colors.white)),
               const SizedBox(width: 10),
-              Text(t('جاري رفع الصورة ونشر الإعلان…','Foto wird hochgeladen…')),
+              Text(t('جاري رفع الصور ونشر الإعلان…','Fotos werden hochgeladen…')),
             ])
           : Text(t('نشر الإعلان','Anzeige veröffentlichen'))),
     ]);

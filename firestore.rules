@@ -11,7 +11,7 @@ service cloud.firestore {
     function isOwner(uid) { return signedIn() && request.auth.uid == uid; }
     function validListing(d) {
       return d.keys().hasOnly(['ownerId','title','description','price','city',
-              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl'])
+              'category','condition','negotiable','status','createdAt','updatedAt','sellerName','payment','imageUrl','imageUrls','currency','country'])
         && d.title is string && d.title.size() >= 3 && d.title.size() <= 80
         && d.description is string && d.description.size() <= 2000
         && d.price is number && d.price >= 0 && d.price <= 10000000
@@ -25,7 +25,15 @@ service cloud.firestore {
         && d.payment in ['cash','transfer','paypal']
         && (!('imageUrl' in d) || (d.imageUrl is string
               && d.imageUrl.size() <= 500
-              && d.imageUrl.matches('https://res\\.cloudinary\\.com/rx1qrsmq/.*')));
+              && d.imageUrl.matches('https://res\\.cloudinary\\.com/rx1qrsmq/.*')))
+        && (!('imageUrls' in d) || (d.imageUrls is list
+              && d.imageUrls.size() >= 1 && d.imageUrls.size() <= 8
+              && d.imageUrls[0] is string
+              && d.imageUrls[0].matches('https://res\\.cloudinary\\.com/rx1qrsmq/.*')))
+        && (!('currency' in d) || (d.currency is string
+              && d.currency.matches('[A-Z]{3}')))
+        && (!('country' in d) || (d.country is string
+              && d.country.matches('[A-Z]{2}')));
     }
 
     // Profiles: owner reads/writes own doc; admin reads all.
@@ -34,12 +42,12 @@ service cloud.firestore {
       allow read: if isOwner(uid) || isAdmin();
       allow create: if isOwner(uid)
         && request.resource.data.keys().hasOnly(
-             ['name','email','city','createdAt'])
+             ['name','email','city','createdAt','country','currency'])
         && request.resource.data.name is string
         && request.resource.data.name.size() <= 80;
       allow update: if isOwner(uid)
         && request.resource.data.diff(resource.data).affectedKeys()
-             .hasOnly(['name','city']);
+             .hasOnly(['name','city','country','currency']);
       allow delete: if isOwner(uid) || isAdmin();
 
       // Favorites: owner only.
