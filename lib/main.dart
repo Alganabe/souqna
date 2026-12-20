@@ -10,6 +10,7 @@ import 'package:google_sign_in/google_sign_in.dart';
 import 'package:flutter_facebook_auth/flutter_facebook_auth.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'countries.dart';
 
@@ -129,6 +130,15 @@ class _SouqnaAppState extends State<SouqnaApp> {
 
   String? userName, userEmail, userCity;
   String userCountry = 'DE';
+  bool isFounder = false;
+  String aboutText = '';
+  List<({String label, String url})> contactLinks = const [
+    (label: 'Instagram @j_t_qq', url: 'https://www.instagram.com/j_t_qq'),
+  ];
+  static const defaultAboutAr =
+      'سوقنا تطبيق بيع وشراء بسيط وآمن: انشر إعلانك بالصور، تصفح إعلانات الناس حسب البلد والعملة، وراسل البائع مباشرة داخل التطبيق. الدفع كاش عند الاستلام أو بالاتفاق بين الطرفين.';
+  static const defaultAboutDe =
+      'Souqna ist eine einfache, sichere Kauf- und Verkaufs-App: Anzeige mit Fotos erstellen, Anzeigen nach Land und Währung durchsuchen und Verkäufer direkt in der App anschreiben.';
   String get userCurrency => countryByCode(userCountry).currency;
   bool get loggedIn => widget.firebaseReady && fbUser != null;
   String get uid => fbUser?.uid ?? '';
@@ -156,7 +166,27 @@ class _SouqnaAppState extends State<SouqnaApp> {
     super.dispose();
   }
 
+  Future<void> _loadAppConfig() async {
+    try {
+      final doc = await FirebaseFirestore.instance
+          .collection('config').doc('app').get();
+      final d = doc.data();
+      if (!mounted || d == null) return;
+      final links = ((d['contacts'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => (label: (m['label'] as String?) ?? '',
+                        url: (m['url'] as String?) ?? ''))
+          .where((e) => e.label.isNotEmpty && e.url.isNotEmpty)
+          .toList();
+      setState(() {
+        aboutText = (d['about'] as String?) ?? '';
+        if (links.isNotEmpty) contactLinks = links;
+      });
+    } catch (_) {}
+  }
+
   void _listenFirebase() {
+    _loadAppConfig();
     _listingsSub = FirebaseFirestore.instance
         .collection('listings')
         .where('status', isEqualTo: 'active')
@@ -192,7 +222,13 @@ class _SouqnaAppState extends State<SouqnaApp> {
       });
       _favSub?.cancel();
       _chatsSub?.cancel();
+      isFounder = false;
       if (user != null) {
+        user.getIdTokenResult().then((r) {
+          if (mounted) {
+            setState(() => isFounder = r.claims?['admin'] == true);
+          }
+        }).catchError((_) {});
         _loadProfile(user);
         _favSub = FirebaseFirestore.instance
             .collection('users').doc(user.uid).collection('favorites')
@@ -1193,6 +1229,21 @@ class _SouqnaAppState extends State<SouqnaApp> {
               child: Text(t('إلغاء الحظر', 'Entblocken')))),
       ],
       const Divider(height: 36),
+      ListTile(leading: const Icon(Icons.info_outline),
+        title: Text(t('لمحة عنا', 'Über uns')),
+        subtitle: Text(t('وصف البرنامج', 'Beschreibung der App')),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _aboutPage(context)),
+      ListTile(leading: const Icon(Icons.support_agent),
+        title: Text(t('تواصل مع المؤسس', 'Gründer kontaktieren')),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: () => _contactPage(context)),
+      if (isFounder)
+        ListTile(leading: const Icon(Icons.admin_panel_settings),
+          title: Text(t('تحرير لمحة عنا وروابط التواصل (المؤسس)',
+                        'Über uns & Kontakt bearbeiten (Gründer)')),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => _editAppConfig(context)),
       ListTile(leading: const Icon(Icons.language),
         title: Text(t('اللغة: العربية', 'Sprache: Deutsch')),
         trailing: Switch(value: !ar, onChanged: (v) => setState(() => ar = !v))),
@@ -1232,6 +1283,137 @@ class _SouqnaAppState extends State<SouqnaApp> {
             ]))),
       ],
     ]);
+  }
+
+  void _aboutPage(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
+      Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
+        child: Scaffold(
+          appBar: AppBar(title: Text(t('لمحة عنا', 'Über uns'))),
+          body: ListView(padding: const EdgeInsets.all(20), children: [
+            const Center(child: CircleAvatar(radius: 44,
+              backgroundColor: Color(0xFFE3F2E9),
+              child: Icon(Icons.storefront, size: 48, color: Color(0xFF0E7A4F)))),
+            const SizedBox(height: 14),
+            Center(child: Text(t('سوقنا', 'Souqna'),
+              style: const TextStyle(fontSize: 26, fontWeight: FontWeight.bold))),
+            const SizedBox(height: 16),
+            Text(aboutText.isNotEmpty ? aboutText
+                : (ar ? defaultAboutAr : defaultAboutDe),
+              style: const TextStyle(fontSize: 17, height: 1.6)),
+          ]),
+        ))));
+  }
+
+  void _contactPage(BuildContext context) {
+    Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
+      Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
+        child: Scaffold(
+          appBar: AppBar(title: Text(t('تواصل مع المؤسس', 'Gründer kontaktieren'))),
+          body: ListView(padding: const EdgeInsets.all(16), children: [
+            Text(t('حسابات المؤسس الرسمية، اضغط أي حساب لفتحه:',
+                   'Offizielle Konten des Gründers, antippen zum Öffnen:'),
+              style: const TextStyle(fontSize: 16)),
+            const SizedBox(height: 12),
+            for (final c in contactLinks)
+              Card(child: ListTile(
+                leading: const Icon(Icons.link, color: Color(0xFF0E7A4F)),
+                title: Text(c.label),
+                subtitle: Text(c.url, maxLines: 1,
+                  overflow: TextOverflow.ellipsis),
+                trailing: const Icon(Icons.open_in_new),
+                onTap: () async {
+                  final uri = Uri.tryParse(c.url);
+                  if (uri == null ||
+                      !await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+                    if (ctx.mounted) {
+                      ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                        content: Text(t('تعذر فتح الرابط', 'Link konnte nicht geöffnet werden'))));
+                    }
+                  }
+                })),
+          ]),
+        ))));
+  }
+
+  void _editAppConfig(BuildContext context) {
+    final about = TextEditingController(text: aboutText);
+    final rows = contactLinks
+        .map((c) => (label: TextEditingController(text: c.label),
+                      url: TextEditingController(text: c.url)))
+        .toList();
+    Navigator.of(context).push(MaterialPageRoute(builder: (ctx) =>
+      Directionality(textDirection: ar ? TextDirection.rtl : TextDirection.ltr,
+        child: Scaffold(
+          appBar: AppBar(title: Text(t('تحرير المحتوى (المؤسس)', 'Inhalt bearbeiten (Gründer)'))),
+          body: StatefulBuilder(builder: (ctx, setLocal) =>
+            ListView(padding: const EdgeInsets.all(16), children: [
+              TextField(controller: about, maxLines: 6, maxLength: 2000,
+                decoration: InputDecoration(
+                  labelText: t('نص لمحة عنا (فارغ = النص الافتراضي)',
+                               'Über-uns-Text (leer = Standard)'),
+                  border: const OutlineInputBorder())),
+              const SizedBox(height: 16),
+              Text(t('روابط التواصل', 'Kontaktlinks'),
+                style: const TextStyle(fontSize: 18, fontWeight: FontWeight.bold)),
+              for (var i = 0; i < rows.length; i++) ...[
+                const SizedBox(height: 10),
+                Row(children: [
+                  Expanded(child: TextField(controller: rows[i].label,
+                    decoration: InputDecoration(
+                      labelText: t('اسم الحساب', 'Name'),
+                      border: const OutlineInputBorder()))),
+                  IconButton(icon: const Icon(Icons.delete_outline, color: Colors.red),
+                    onPressed: () => setLocal(() => rows.removeAt(i))),
+                ]),
+                const SizedBox(height: 8),
+                TextField(controller: rows[i].url,
+                  keyboardType: TextInputType.url,
+                  decoration: const InputDecoration(
+                    labelText: 'https://…', border: OutlineInputBorder())),
+              ],
+              const SizedBox(height: 12),
+              OutlinedButton.icon(icon: const Icon(Icons.add),
+                label: Text(t('أضف حساباً', 'Konto hinzufügen')),
+                onPressed: () => setLocal(() => rows.add((
+                  label: TextEditingController(),
+                  url: TextEditingController())))),
+              const SizedBox(height: 18),
+              FilledButton(onPressed: () async {
+                final links = rows
+                    .map((r) => {'label': r.label.text.trim(),
+                                  'url': r.url.text.trim()})
+                    .where((m) => m['label']!.isNotEmpty &&
+                        (m['url']!.startsWith('https://') ||
+                         m['url']!.startsWith('http://')))
+                    .toList();
+                try {
+                  await FirebaseFirestore.instance
+                      .collection('config').doc('app').set({
+                    'about': about.text.trim(),
+                    'contacts': links,
+                    'updatedAt': FieldValue.serverTimestamp(),
+                  });
+                } catch (_) {
+                  if (ctx.mounted) {
+                    ScaffoldMessenger.of(ctx).showSnackBar(SnackBar(
+                      content: Text(t('تعذر الحفظ — تأكد أن حسابك مؤسس (admin)',
+                          'Speichern fehlgeschlagen – Admin-Recht nötig'))));
+                  }
+                  return;
+                }
+                if (!mounted) return;
+                setState(() {
+                  aboutText = about.text.trim();
+                  if (links.isNotEmpty) {
+                    contactLinks = links.map((m) =>
+                        (label: m['label']!, url: m['url']!)).toList();
+                  }
+                });
+                if (ctx.mounted) Navigator.pop(ctx);
+              }, child: Text(t('حفظ ونشر للكل', 'Speichern & veröffentlichen'))),
+            ])),
+        ))));
   }
 
   Future<void> _markSold(BuildContext context, Listing l) async {

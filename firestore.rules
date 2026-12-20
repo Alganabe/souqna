@@ -108,6 +108,18 @@ service cloud.firestore {
       allow read, update, delete: if isAdmin();
     }
 
+    // App config (About text + founder contact links):
+    // everyone reads, only founder/admin (custom claim admin=true) writes.
+    match /config/{docId} {
+      allow read: if true;
+      allow write: if isAdmin()
+        && request.resource.data.keys().hasOnly(['about','contacts','updatedAt'])
+        && request.resource.data.about is string
+        && request.resource.data.about.size() <= 2000
+        && request.resource.data.contacts is list
+        && request.resource.data.contacts.size() <= 20;
+    }
+
     match /{document=**} {
       allow read, write: if false;
     }
